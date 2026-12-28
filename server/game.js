@@ -1,0 +1,624 @@
+import { terrain, clearLine } from './terrain.js'
+import { byMap, dist, path, pool, lanePosition } from '../shared/maps.js'
+import {
+  choices,
+  playInfo,
+  presetPlan,
+  tempos,
+  timing,
+  walkSpeed,
+  speedFor,
+  mirageMidSplit,
+} from '../shared/tactics.js'
+import previous from '../shared/legacy-points.json' with { type: 'json' }
+import { check, swap } from '../shared/bp.js'
+import {
+  kits,
+  cards,
+  balancesFor,
+  loadoutFor,
+  armorOptions,
+  grenadeName,
+  grenadeCount,
+  kinds,
+  emptyGear,
+  validGear,
+  gearFor,
+  recommendedBuy,
+  shoppingList,
+  keepEquipment,
+  payersFor,
+  roundSeconds,
+  bombSeconds,
+} from '../shared/cards.js'
+import { autoUtility, blockedBySmoke, deploy, utilityHits } from './utility.js'
+import { spaceStep, spreadSpawn, takePosition, walkTo, leavePosition } from './positions.js'
+import { columnGap, formation, track, trackPosition } from '../shared/tracks.js'
+
+const ids = ['A', 'B']
+const initial = (side) => ({
+  cash: 800,
+  plan: { ...presetPlan(side), ...recommendedBuy(Array(5).fill(800), side === 'T') },
+  ready: false,
+  cd: 0,
+})
+const living = (s, k) => s.units.filter((u) => u.team === k && u.hp > 0)
+const notify = (s, line) => {
+  s.log = [line, ...s.log].slice(0, 10)
+}
+const at = (s, key) => byMap[s.map].points[key]
+const side = (s, k) => (s.attack === k ? 'T' : 'C')
+const pace = (u) => speedFor(u.mode, u.speed)
+function setBalances(team, balances) {
+  team.balances = balances
+  // The common budget is the most everyone can spend on a single quick buy.
+  team.cash = Math.min(...balances)
+}
+export function newGame({ map, goal = 7, bot = true }) {
+  check(pool.includes(map) && [7, 13].includes(goal) && typeof bot === 'boolean')
+  const s = {
+    map,
+    bot,
+    goal,
+    match: 1,
+    phase: 'plan',
+    round: 1,
+    attack: 'A',
+    score: { A: 0, B: 0 },
+    history: [],
+    log: [],
+    teams: { A: initial('T'), B: initial('C') },
+    units: [],
+    fx: [],
+    time: 0,
+    clock: 0,
+    planted: null,
+    winner: null,
+  }
+  nextAI(s)
+  return s
+}
+function nextAI(s) {
+  if (!s.bot) return
+  const b = s.teams.B
+  b.ready = true
+  const spawn = side(s, 'B')
+  const options = choices(spawn)
+  const tactic = options[Math.floor(Math.random() * options.length)]
+  b.plan = {
+    ...presetPlan(spawn, tactic.id, tempos[Math.floor(Math.random() * tempos.length)].id),
+    ...recommendedBuy(balancesFor(b), spawn === 'T', b.saved),
+  }
+}
+export function restoreGame(s) {
+  const map = byMap[s.map]
+  for (const u of s.units) {
+    if (u.gear) continue
+    u.gear = { ...emptyGear(), flash: u.util > 0 ? 1 : 0, smoke: u.util > 1 ? 1 : 0 }
+    delete u.util
+  }
+  if (!s.units.some((u) => u.travel == null)) return
+  const prior = previous[s.map]
+  for (const u of s.units) {
+    if (u.travel != null) continue
+    const p = map.points[u.at]
+    const original = prior[u.at],
+      next = prior[u.path[0]]
+    const edge = u.at + u.path[0]
+    if (u.path.some((key, i) => !map.segments[(u.path[i - 1] || u.at) + key]))
+      u.path = path(map, u.at, u.dest)
+    u.travel = 0
+    if (original && next && map.segments[edge] && u.at + u.path[0] === edge) {
+      const dx = next[0] - original[0],
+        dy = next[1] - original[1]
+      const fraction = ((u.x - original[0]) * dx + (u.y - original[1]) * dy) / (dx * dx + dy * dy || 1)
+      u.travel = map.costs[edge] * Math.max(0, Math.min(1, fraction))
+    }
+    const pos = u.path.length ? lanePosition(map, u.at, u.path[0], u.travel) : p
+    u.x = pos.x
+    u.y = pos.y
+    u.f = p.f
+  }
+  s.fx = []
+  notify(s, '已按新版地图恢复对局')
+}
+function setRoute(s, u, dest) {
+  u.stage = null
+  if (u.post && dest === u.at) {
+    u.mode = 'normal'
+    return
+  }
+  leavePosition(s, u)
+  const map = byMap[s.map]
+  const next = u.path[0]
+  const backwards = path(map, u.at, dest)
+  if (next && u.travel > 0) {
+    // Orders issued partway around a bend must follow the same lane in reverse.
+    const forward = path(map, next, dest)
+    const length = (from, route) =>
+      route.reduce((sum, k, i) => sum + map.costs[(route[i - 1] || from) + k], 0)
+    const total = map.costs[u.at + next]
+    if (total - u.travel + length(next, forward) <= u.travel + length(u.at, backwards)) {
+      u.path = [next, ...forward]
+    } else if (at(s, u.at).f !== at(s, next).f) {
+      u.travel = 0
+      u.path = backwards
+    } else {
+      u.path = [u.at, ...backwards]
+      u.at = next
+      u.travel = total - u.travel
+      u.lane = -(u.lane ?? 0)
+    }
+  } else {
+    u.path = backwards
+    u.travel = 0
+  }
+  u.dest = dest
+  u.mode = 'normal'
+}
+function start(s) {
+  s.phase = 'live'
+  s.clock = roundSeconds
+  s.time = 0
+  s.planted = null
+  s.units = []
+  s.fx = []
+  s.log = []
+  s.bomb = { carrier: null, drop: null, progress: 0, defuse: 0 }
+  for (const id of ids) {
+    const team = s.teams[id],
+      plan = team.plan,
+      spawn = side(s, id)
+    const purchases = loadoutFor(plan)
+    const gear = gearFor(plan)
+    const costs = shoppingList(plan, spawn === 'T', team.saved)
+    const tactic = timing(byMap[s.map], spawn, plan)
+    setBalances(
+      team,
+      balancesFor(team).map((cash, i) => cash - costs[i]),
+    )
+    team.cd = 0
+    team.executions = {}
+    plan.groups.forEach((group, i) => {
+      const pos = at(s, spawn)
+      const u = {
+        id: id + (i + 1),
+        team: id,
+        index: i,
+        group,
+        hp: 100,
+        x: pos.x,
+        y: pos.y,
+        f: pos.f,
+        at: spawn,
+        travel: 0,
+        path: [],
+        kit: purchases[i],
+        delay: 0,
+        gear: { ...gear[i] },
+        blind: 0,
+        speed: walkSpeed,
+        nextShot: 0.1 + Math.random() * 0.4,
+      }
+      u.dest = plan.routes[group]
+      u.path = [...tactic.routes[group]]
+      u.mode = tactic.mode
+      const { lane, stop } = formation(plan, tactic, i)
+      u.lane = lane
+      u.stage = tactic.release ? { remaining: stop, release: tactic.release } : null
+      spreadSpawn(s, u)
+      // Keep the assigned marching order even when later spawn positions
+      // are physically closer to the corridor entrance.
+      if (i) {
+        const spacing = columnGap / pace(u)
+        u.delay = Math.max(0, 0.68 + i * spacing - dist(pos, u) / walkSpeed)
+      }
+      s.units.push(u)
+    })
+  }
+  s.bomb.carrier = s.attack + '1'
+  s.aiNext = 3
+  notify(s, '行动开始 · ' + s.attack + ' 队进攻')
+}
+const samePlane = (a, b) => a.f === b.f
+function sight(s, a, b) {
+  if (!samePlane(a, b)) return false
+  const d = dist(a, b)
+  if (d > (b.mode === 'quiet' ? 124 : b.mode === 'rush' ? 247 : 203)) return false
+  return !blockedBySmoke(s, a, b) && clearLine(terrain(byMap[s.map].slug, a.f), a, b)
+}
+const canSee = (s, team, enemy) => living(s, team).some((a) => sight(s, a, enemy) && a.blind <= 0)
+function applyCard(s, k, card, group, grenade) {
+  const t = s.teams[k]
+  check(t.cd <= 0, '战术卡冷却中')
+  const recipients = living(s, k).filter((u) => group === -1 || u.group === group)
+  check(recipients.length, '小组已无人可行动')
+  if (card === 'burst') {
+    const kind =
+      grenade ?? ['flash', 'smoke', 'he', 'flame'].find((type) => recipients.some((u) => u.gear[type] > 0))
+    check(kinds.includes(kind), '没有可用道具')
+    const tosser = recipients.find((u) => u.gear[kind] > 0)
+    check(tosser, '小组没有这种道具')
+    const target = living(s, swap(k))
+      .filter((u) => samePlane(tosser, u) && canSee(s, k, u))
+      .sort((a, b) => dist(a, tosser) - dist(b, tosser))[0]
+    const point = target && dist(target, tosser) < 255 ? target : at(s, tosser.path[0] || tosser.at)
+    check(deploy(s, tosser, kind, samePlane(tosser, point) ? point : tosser), '无法投掷')
+    notify(s, k + ' 队 · ' + tosser.id + ' 投掷' + grenadeName(kind, k === s.attack))
+  } else {
+    for (const u of recipients) {
+      if (['A', 'B', 'M'].includes(card)) {
+        if (u.dest === card && u.path.length) {
+          u.stage = null
+          u.mode = 'normal'
+        } else setRoute(s, u, card)
+      } else if (card === 'back') setRoute(s, u, s.planted || side(s, k))
+      else {
+        u.stage = null
+        u.mode = card
+      }
+    }
+  }
+  t.cd = 1.6
+  notify(
+    s,
+    k +
+      ' 队 · ' +
+      (group === -1 ? '全队' : group + 1 + ' 组') +
+      ' · ' +
+      cards.find((c) => c.id === card).label,
+  )
+}
+export function gameAction(s, k, { op, plan, card, group, enabled, grenade }) {
+  check(ids.includes(k), '无队伍权限')
+  const team = s.teams[k]
+  if (op === 'next') {
+    check(s.phase === 'review')
+    s.phase = 'plan'
+    s.round++
+    if (s.round === s.goal || s.round >= s.goal * 2 - 1) {
+      s.attack = swap(s.attack)
+      for (const i of ids) {
+        setBalances(s.teams[i], Array(5).fill(s.round === s.goal ? 800 : 5000))
+        s.teams[i].saved = []
+      }
+    }
+    for (const k of ids) {
+      const t = s.teams[k],
+        spawn = side(s, k)
+      if (t.plan.preset && !playInfo(spawn, t.plan.preset))
+        t.plan = { ...presetPlan(spawn), auto: t.plan.auto ?? true }
+      t.ready = false
+      Object.assign(t.plan, keepEquipment(t.saved, recommendedBuy(balancesFor(t), spawn === 'T')))
+    }
+    nextAI(s)
+  } else if (op === 'ready') {
+    check(s.phase === 'plan' && !team.ready, '已锁定部署')
+    check(plan && (plan.tempo === undefined || tempos.some((t) => t.id === plan.tempo)), '无效的战术节奏')
+    const auto = plan.auto ?? true
+    check(typeof auto === 'boolean', '无效的爆弹设置')
+    const { loadout, entry } = plan
+    const split = mirageMidSplit(byMap[s.map], side(s, k), plan.preset)
+    check(entry === undefined || (split && (entry === 'A1' || entry === 'A2')), '无效的夹击入口')
+    check(Number.isInteger(plan.kit) && kits[plan.kit], '无效的武器')
+    const balances = balancesFor(team)
+    const purchases = loadoutFor(plan)
+    check(loadout !== null && Array.isArray(purchases) && purchases.length === 5, '请为五名队员配枪')
+    for (const index of purchases) check(Number.isInteger(index) && kits[index], '无效的武器')
+    const gear = gearFor(plan)
+    check(
+      plan.gear !== null && Array.isArray(gear) && gear.length === 5 && [...gear].every(validGear),
+      '护甲或投掷物配置无效',
+    )
+    const payers = payersFor(plan)
+    check(
+      plan.payers !== null &&
+        Array.isArray(payers) &&
+        payers.length === 5 &&
+        [...payers].every(
+          (p, i) => Number.isInteger(p) && p >= 0 && p < 5 && (p === i || purchases[i] !== 0),
+        ),
+      '发枪队员无效',
+    )
+    const costs = shoppingList(plan, s.attack === k, team.saved)
+    costs.forEach((amount, i) => check(amount <= balances[i], i + 1 + ' 号队员余额不足'))
+    if (plan.preset != null) {
+      check(playInfo(side(s, k), plan.preset), '无效的分组战术')
+      plan = presetPlan(side(s, k), plan.preset, plan.tempo, plan.kit)
+    }
+    check(
+      Array.isArray(plan?.groups) && plan.groups.length === 5 && plan.groups.every((g) => g === 0 || g === 1),
+    )
+    check(
+      Array.isArray(plan.routes) &&
+        plan.routes.length === 2 &&
+        plan.routes.every((r) => ['A', 'M', 'B'].includes(r)),
+    )
+    const via = plan.via ?? ['', '']
+    check(
+      Array.isArray(via) &&
+        via.length === 2 &&
+        via.every((k) => k === '' || (typeof k === 'string' && Object.hasOwn(byMap[s.map].points, k))),
+      '途经点无效',
+    )
+    team.plan = {
+      groups: plan.groups,
+      routes: plan.routes,
+      kit: plan.kit,
+      ...(loadout ? { loadout: [...loadout] } : {}),
+      ...(payers.some((p, i) => p !== i) ? { payers: [...payers] } : {}),
+      gear: gear.map((g) => ({ ...g })),
+      ...(split ? { entry: entry ?? 'A1' } : {}),
+      via,
+      tempo: plan.tempo,
+      preset: plan.preset,
+      auto,
+    }
+    team.ready = true
+    if (s.teams.A.ready && s.teams.B.ready) start(s)
+  } else if (op === 'cancel') {
+    check(s.phase === 'plan')
+    team.ready = false
+  } else if (op === 'auto') {
+    check(s.phase === 'live' && typeof enabled === 'boolean')
+    team.plan.auto = enabled
+  } else if (op === 'order') {
+    check(s.phase === 'live' && cards.some((c) => c.id === card) && [-1, 0, 1].includes(group))
+    applyCard(s, k, card, group, grenade)
+  } else if (op === 'rematch') {
+    check(s.phase === 'done' && k === 'A')
+    Object.assign(s, newGame(s), { match: (s.match || 1) + 1, last: null, bomb: null })
+  } else throw Error('指令不可用')
+}
+function finish(s, team, reason) {
+  s.score[team]++
+  s.history.push({ team, reason, attack: s.attack })
+  s.phase = 'review'
+  s.last = { team, reason }
+  if (s.score[team] >= s.goal) {
+    s.phase = 'done'
+    s.winner = team
+  }
+  for (const k of ids) {
+    const t = s.teams[k]
+    t.saved = Array(5).fill(null)
+    for (const u of living(s, k)) t.saved[u.index] = { kit: u.kit, gear: { ...u.gear } }
+    const income = (k === team ? 3250 : 2000) + (s.planted && k === s.attack ? 800 : 0)
+    setBalances(
+      t,
+      balancesFor(t).map((cash) => Math.min(16000, cash + income)),
+    )
+    t.cd = 0
+  }
+  notify(s, team + ' 队取胜 · ' + reason)
+}
+function move(s, u, dt) {
+  if (u.delay > 0 || u.mode === 'hold') return
+  const map = byMap[s.map]
+  let step = dt * pace(u)
+  if (u.returnPoint) {
+    const target = s.bomb.retriever === u.id && s.bomb.spot
+    if (walkTo(u, target || u.returnPoint, step) && !target) delete u.returnPoint
+    return
+  }
+  if (u.joining) {
+    if (u.backtrack?.length) {
+      if (walkTo(u, u.backtrack[0], dt * u.speed)) u.backtrack.shift()
+    } else if (walkTo(u, map.points[u.at], dt * u.speed)) u.joining = false
+    return
+  }
+  if (!u.path.length) {
+    takePosition(s, u, dt * u.speed)
+    return
+  }
+  while (u.path.length) {
+    const edge = u.at + u.path[0]
+    const { ratio } = track(map, u.at, u.path[0], u.lane)
+    const amount = Math.min(
+      spaceStep(s, u, step / ratio),
+      map.costs[edge] - u.travel,
+      u.stage?.remaining ?? Infinity,
+    )
+    if (amount <= 0) return
+    if (u.stage) u.stage.remaining -= amount
+    u.travel += amount
+    step -= amount * ratio
+    if (u.travel >= map.costs[edge]) {
+      u.travel -= map.costs[edge]
+      u.entry = u.at
+      u.at = u.path.shift()
+      const p = at(s, u.at)
+      u.x = p.x
+      u.y = p.y
+      u.f = p.f
+      continue
+    }
+    const pos = trackPosition(map, u.at, u.path[0], u.lane, u.travel)
+    if (dist(u, pos) > 0.01) u.angle = Math.atan2(pos.y - u.y, pos.x - u.x)
+    u.x = pos.x
+    u.y = pos.y
+    return
+  }
+  u.travel = 0
+}
+function ai(s) {
+  if (!s.bot || s.time < s.aiNext || s.teams.B.cd > 0) return
+  s.aiNext = s.time + 2 + Math.random() * 2
+  const visible = living(s, 'A').filter((u) => canSee(s, 'B', u))
+  const team = living(s, 'B')
+  if (!team.length) return
+  if (visible.length && team.some((u) => grenadeCount(u.gear)) && Math.random() < 0.6)
+    applyCard(s, 'B', 'burst', -1)
+  else if (s.attack === 'A' && s.planted) applyCard(s, 'B', 'back', -1)
+  else if (s.attack === 'A' && visible.length)
+    applyCard(s, 'B', dist(visible[0], at(s, 'A')) < dist(visible[0], at(s, 'B')) ? 'A' : 'B', -1)
+}
+// Drop at the carrier's actual coordinate. A teammate already following the
+// carrier can collect the bomb without being sent back to the last landmark.
+function recoverBomb(s) {
+  const b = s.bomb,
+    spot = b.spot ?? at(s, b.drop),
+    alive = living(s, s.attack)
+  const near = (u) => dist(spot, u) + (u.f === spot.f ? 0 : 1024)
+  const picked = alive.find((u) => near(u) < 28 && clearLine(terrain(byMap[s.map].slug, u.f), u, spot))
+  const assigned = alive.find((u) => u.id === b.retriever)
+  if (picked) {
+    b.carrier = picked.id
+    b.drop = null
+    b.spot = null
+    b.retriever = null
+    if (assigned?.resume) {
+      setRoute(s, assigned, assigned.resume)
+      assigned.resume = null
+    }
+    notify(s, picked.id + ' 已回收 C4')
+    return
+  }
+  // A follower on a parallel track steps out to the dropped C4 and
+  // returns to the same point before continuing along their own route.
+  if (assigned && assigned.mode !== 'hold') {
+    if (assigned.returnPoint) return
+    if (near(assigned) < 90 && clearLine(terrain(byMap[s.map].slug, assigned.f), assigned, spot)) {
+      assigned.returnPoint = { x: assigned.x, y: assigned.y }
+      return
+    }
+    if (assigned.path.length) return
+  }
+  const follows = (u) =>
+    spot.next && u.at === b.drop && u.path[0] === spot.next && u.travel <= spot.travel && u.mode !== 'hold'
+  const nearest = assigned ?? alive.find(follows) ?? alive.sort((a, c) => near(a) - near(c))[0]
+  if (!assigned) notify(s, nearest.id + ' 前往回收 C4')
+  b.retriever = nearest.id
+  if (follows(nearest)) return
+  nearest.resume ??= nearest.dest
+  const other = spot.next
+  const viaEnd = other && dist(nearest, at(s, other)) < dist(nearest, at(s, b.drop))
+  setRoute(s, nearest, viaEnd ? other : b.drop)
+  if (other) nearest.path.push(viaEnd ? b.drop : other)
+}
+export function tick(s, dt) {
+  if (s.phase !== 'live') return
+  const atk = s.attack,
+    def = swap(atk)
+  s.time += dt
+  s.clock = Math.max(0, s.clock - dt)
+  s.fx = s.fx.filter((x) => (x.life -= dt) > 0)
+  for (const team of Object.values(s.teams)) team.cd = Math.max(0, team.cd - dt)
+  const waiting = autoUtility(s, notify)
+  ai(s)
+  const hits = utilityHits(s, dt)
+  for (const u of s.units) {
+    if (u.hp <= 0) continue
+    if (u.stage && s.time >= u.stage.release) {
+      u.mode = u.mode === 'quiet' ? 'normal' : 'rush'
+      u.stage = null
+    }
+    u.delay -= dt
+    u.blind = Math.max(0, u.blind - dt)
+    u.nextShot -= dt
+    const target = living(s, swap(u.team))
+      .filter((e) => sight(s, u, e))
+      .sort((a, b) => dist(a, u) - dist(b, u))[0]
+    if (target && !u.blind && u.delay <= 0) {
+      if (u.nextShot <= 0) {
+        const kit = kits[u.kit]
+        const hit = Math.random() < (u.mode === 'hold' ? 0.81 : u.mode === 'rush' ? 0.4 : 0.64)
+        if (hit) hits.push([u, target, kit.damage])
+        s.fx.push({
+          kind: 'fire',
+          team: u.team,
+          x: u.x,
+          y: u.y,
+          X: target.x,
+          Y: target.y,
+          f: u.f,
+          life: 0.22,
+        })
+        u.nextShot = kit.delay
+      }
+      if ((u.mode === 'rush' || !u.path.length) && !waiting.has(u)) move(s, u, dt * 0.5)
+      u.angle = Math.atan2(target.y - u.y, target.x - u.x)
+    } else if (!waiting.has(u)) move(s, u, dt)
+  }
+  for (const [u, e, damage, kind] of hits) {
+    if (!e.hp) continue
+    const reduction = kind === 'flame' ? 0 : armorOptions[e.gear.armor].protection
+    e.hp = Math.max(0, e.hp - Math.round(damage * (1 - reduction)))
+    if (!e.hp) {
+      notify(s, u.id + '  击倒  ' + e.id)
+      if (s.bomb.carrier === e.id) {
+        s.bomb.carrier = null
+        const next = e.path[0]
+        const along = next && at(s, next).f === e.f
+        s.bomb.drop = e.at
+        s.bomb.spot = { x: e.x, y: e.y, f: e.f, travel: e.travel, next: along ? next : null }
+        s.bomb.retriever = null
+        s.bomb.progress = 0
+      }
+    }
+  }
+  if (!living(s, def).length && living(s, atk).length) return finish(s, atk, '歼灭防守方')
+  if (!s.planted) {
+    if (!living(s, atk).length) return finish(s, def, '歼灭进攻方')
+    const b = s.bomb
+    const carrier = living(s, atk).find((u) => u.id === b.carrier)
+    if (!carrier && b.drop) recoverBomb(s)
+    const site = carrier && ['A', 'B'].find((n) => dist(carrier, at(s, n)) <= 46 && carrier.f === at(s, n).f)
+    b.progress = site ? b.progress + dt : 0
+    if (b.progress >= 2) {
+      s.planted = site
+      b.carrier = null
+      s.clock = bombSeconds
+      notify(s, '已在 ' + site + ' 区安放 · ' + bombSeconds + ' 秒')
+      if (s.bot && def === 'B') for (const u of living(s, def)) setRoute(s, u, site)
+    } else if (s.clock <= 0) finish(s, def, '时间耗尽')
+  } else {
+    const p = at(s, s.planted)
+    const onSite = living(s, def).some((u) => dist(u, p) < 46 && samePlane(u, p) && !u.blind)
+    s.bomb.defuse = onSite ? s.bomb.defuse + dt : 0
+    if (s.bomb.defuse >= 3.5) finish(s, def, '成功拆包')
+    else if (s.clock <= 0) finish(s, atk, '爆破成功')
+  }
+}
+export function gameView(s, k) {
+  const visible = (u) => u.team === k || s.phase !== 'live' || (u.hp > 0 && canSee(s, k, u))
+  const units = s.units.filter(visible).map((u) => {
+    const { id, team, index, x, y, f, hp, blind } = u
+    return team === k ? u : { id, team, index, x, y, f, hp, blind }
+  })
+  const { map, goal, bot, round, phase, history, score, attack, last, winner, clock, planted } = s
+  return {
+    map,
+    goal,
+    bot,
+    round,
+    phase,
+    history,
+    score,
+    attack,
+    last,
+    winner,
+    clock,
+    planted,
+    match: s.match || 1,
+    team: s.teams[k],
+    otherReady: s.teams[swap(k)].ready,
+    units,
+    alive: ids.map((t) => living(s, t).length),
+    bomb: k === s.attack || phase !== 'live' ? s.bomb : { defuse: s.bomb?.defuse },
+    fx: s.fx
+      .filter(
+        (f) =>
+          f.team === k ||
+          living(s, k).some(
+            (u) =>
+              u.f === f.f &&
+              dist(u, f) < 200 &&
+              (f.kind !== 'fire' ||
+                (!u.blind && !blockedBySmoke(s, u, f) && clearLine(terrain(byMap[s.map].slug, u.f), u, f))),
+          ),
+      )
+      .map(({ owner, exploded, ...effect }) => effect),
+    log: s.log.filter((line) => !line.startsWith(swap(k) + ' 队 · ') || phase !== 'live'),
+  }
+}

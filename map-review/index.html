@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>赛点 · CS2 七图核对</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#0e1219;--rule:#303a47;--dim:#adbdcc;--amber:#ffb45d}
+body{margin:0;font:15px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;color:#f3f6f9;background:radial-gradient(ellipse at 75% -50%,#233955,transparent 65%),var(--bg)}
+main{max-width:1512px;margin:auto;padding:24px clamp(14px,3vw,40px) 20px}
+header,nav,.row,footer,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header,footer,.row{justify-content:space-between}
+header{margin-bottom:22px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(22px,2.2vw,32px);line-height:1.2;letter-spacing:1px}
+.brand{font:italic 900 14px/1.5 Arial,sans-serif;color:var(--amber);letter-spacing:2px;margin-bottom:5px}
+.brand:before{content:"";display:inline-block;transform:skew(-18deg);width:5px;height:11px;margin-right:11px;background:currentColor;box-shadow:7px 0 currentColor}
+button,a{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation}
+button{background:#1c2632;border:1px solid var(--rule);padding:8px 13px;border-radius:9px}
+a{text-underline-offset:3px}
+button:hover,a:hover{color:var(--amber)}
+button[aria-pressed=true]{background:var(--amber);color:#221608;border-color:var(--amber);font-weight:700}
+nav{gap:6px}
+#grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+article{border-radius:16px;overflow:hidden;border:1px solid var(--rule);background:#19222e}
+h2{font-size:clamp(15px,1.38vw,20px);padding:11px 14px;display:flex;align-items:baseline;gap:9px;line-height:1.3;white-space:nowrap}
+h2 span{color:var(--dim);font-size:.76em;font-weight:500}
+h2 b{font-size:.7em;font-weight:600;color:var(--amber);margin-left:auto}
+.pic{position:relative;width:100%;border:0;padding:0;border-radius:0;display:block;cursor:zoom-in;background:#121923;isolation:isolate}
+.pic img{display:block;width:100%;pointer-events:none}
+.pic:hover:after{content:"放大";position:absolute;bottom:10px;right:10px;padding:3px 8px;font-size:13px;background:#0c111ce6;border-radius:7px}
+.map{background:radial-gradient(circle,#283546,#111924);width:100%;position:relative;aspect-ratio:1;container-type:inline-size}
+.map img{width:100%;display:block;filter:brightness(1.4)}
+.map.nav img{filter:drop-shadow(0 0 1px #b5d5f4) drop-shadow(0 0 1px #96c3ef)}
+.map i{position:absolute;transform:translate(-50%,-50%);width:7.6cqw;height:7.6cqw;border:1px solid #ffdfa3;background:#ffb55c;color:#241303;display:grid;place-items:center;box-shadow:0 1px 5px #060a11ae;border-radius:28%;font:800 5cqw/1 Arial}
+body.unmarked .map i{display:none}
+body.unmarked .map img{filter:none}
+footer{font-size:13px;color:var(--dim);margin-top:20px;gap:8px}
+footer div{display:flex;flex-wrap:wrap;gap:5px 18px}
+label{display:flex;align-items:center;gap:4px;cursor:pointer;color:var(--dim);font-size:14px;margin-left:4px}
+input{accent-color:var(--amber);height:17px;width:17px}
+dialog{background:var(--bg);border:1px solid #455468;color:inherit;padding:16px;width:min(1080px,96vw);border-radius:20px;max-height:96dvh;overscroll-behavior:contain}
+dialog::backdrop{background:#05090ee6;backdrop-filter:blur(6px)}
+dialog .row{padding:2px 0 12px}
+dialog .row strong{font-size:19px}
+#focus{margin:auto;max-width:min(100%,calc(96dvh - 162px))}
+#focus.scene{max-width:min(100%,calc((96dvh - 162px)*1.777))}
+#focus img{display:block;width:100%}
+.actions{justify-content:center;gap:6px;margin-top:12px}
+.actions a{font-size:14px;padding:6px}
+@media(max-width:1050px){#grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:620px){
+  main{padding:16px 10px}header{margin-bottom:12px}#grid{gap:9px}article{border-radius:10px}
+  h2{font-size:14px;gap:4px;padding:7px 8px;display:flex;flex-wrap:wrap}h2 span{font-size:11px}h2 b{font-size:11px}
+  button{font-size:13px;padding:7px 9px}label{font-size:13px}nav,.actions{gap:5px}
+  dialog{padding:10px}dialog .row strong{font-size:15px}.actions button{padding:6px 8px}
+}
+@media(max-width:356px){#grid{grid-template-columns:1fr}}
+</style>
+<main>
+<header>
+  <div><div class="brand">MATCHPOINT</div><h1>CS2 七图核对</h1></div>
+  <nav aria-label="预览类别">
+    <button data-mode="both">实景与雷达</button>
+    <button data-mode="radar">雷达图</button>
+    <button data-mode="scene">BP 实景</button>
+    <button data-mode="nav">推演底图</button>
+    <label><input type="checkbox" checked id="enhance">提亮并标注包点</label>
+  </nav>
+</header>
+<section id="grid" aria-label="地图预览"></section>
+<footer>
+  <p>点击图片可放大核对。Nuke 分上下两层。<button id="alt">查看 Cache 另一版雷达</button></p>
+  <div><span>实景与雷达 © Valve · <a href="https://github.com/MurkyYT/cs2-map-icons">CS2 Map Icons</a></span>
+  <span>推演底图 · <a href="https://github.com/untraded/untraded/blob/main/docs/replay-format.md#radars">The Untraded Authors</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></span></div>
+</footer>
+</main>
+<dialog aria-labelledby="caption">
+  <div class="row"><strong id="caption"></strong><button id="close">关闭 ×</button></div>
+  <div id="focus"></div>
+  <div class="actions">
+    <button id="prev" aria-label="上一张地图">←</button>
+    <button data-kind="scene">实景</button><button data-kind="radar">雷达</button><button data-kind="alt">另一版雷达</button><button data-kind="nav">推演底图</button>
+    <button id="next" aria-label="下一张地图">→</button>
+    <a id="source" target="_blank" rel="noopener">查看原图 ↗</a>
+  </div>
+</dialog>
+<script>
+const maps=[
+  ['dust2','Dust II','炙热沙城 II',[79.6,16.9],[20.8,12.8]],
+  ['mirage','Mirage','荒漠迷城',[54.4,76.5],[22.9,28.4]],
+  ['inferno','Inferno','炼狱小镇',[81.2,68],[48.6,21.9]],
+  ['nuke','Nuke','核子危机',[57.6,50.3],null,'上层'],
+  ['ancient','Ancient','远古遗迹',[30.2,26.1],[74.8,41.1]],
+  ['anubis','Anubis','阿努比斯',[74.8,26.5],[33,49.4]],
+  ['cache','Cache','死城之谜',[31.7,26.5],[34.6,80.7]],
+  ['nuke_lower','Nuke','核子危机',null,[57.2,54.2],'下层']
+]
+const $=id=>document.getElementById(id)
+const dialog=document.querySelector('dialog')
+const names={nav:'推演底图',radar:'雷达图',alt:'另一版雷达',scene:'实景'}
+const title=i=>maps[i][1]+' '+maps[i][2]+(maps[i][5]?' · '+maps[i][5]:'')
+function url(i,k) {
+  const id=maps[i][0]
+  if(k==='nav')return 'untraded/de_'+id+'.svg'
+  if(k==='scene')return 'references/de_'+(id==='nuke'?'nuke_1':id==='nuke_lower'?'nuke_2':id)+'_png.png'
+  return 'references/de_'+id+'_radar_'+(k==='alt'?'tga':'psd')+'.png'
+}
+function picture(i,k){
+  const img='<img src="'+url(i,k)+'" alt="'+title(i)+' '+names[k]+'">'
+  if(k==='scene')return img
+  const points=k==='alt'?[[32,22.6],[35.2,81.1]]:maps[i].slice(3,5)
+  return '<div class="map '+k+'">'+img+points.map((p,j)=>p?'<i style="left:'+p[0]+'%;top:'+p[1]+'%">'+(j?'B':'A')+'</i>':'').join('')+'</div>'
+}
+function render(mode) {
+  document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.mode===mode))
+  const kinds=mode==='both'?['scene','radar']:[mode]
+  $('grid').innerHTML=maps.map((m,i)=>'<article><h2>'+m[1]+'<span>'+m[2]+'</span>'+(m[5]?'<b>'+m[5]+'</b>':'')+'</h2>'+kinds.map(k=>'<button class="pic" data-i="'+i+'" data-type="'+k+'">'+picture(i,k)+'</button>').join('')+'</article>').join('')
+}
+let current=0,kind='radar'
+function show(i,k){
+  current=(i+maps.length)%maps.length
+  kind=(k==='alt'&&maps[current][0]!=='cache')?'radar':k
+  $('caption').textContent=title(current)+' · '+names[kind]
+  $('focus').className=kind
+  $('focus').innerHTML=picture(current,kind)
+  $('source').href=url(current,kind)
+  document.querySelectorAll('[data-kind]').forEach(b=>{
+    b.hidden=b.dataset.kind==='alt' && maps[current][0]!=='cache'
+    b.setAttribute('aria-pressed',b.dataset.kind===kind)
+  })
+  if(!dialog.open)dialog.showModal()
+}
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>render(b.dataset.mode))
+document.querySelectorAll('[data-kind]').forEach(b=>b.onclick=()=>show(current,b.dataset.kind))
+$('grid').onclick=e=>{const b=e.target.closest('.pic');if(b)show(+b.dataset.i,b.dataset.type)}
+$('prev').onclick=()=>show(current-1,kind)
+$('next').onclick=()=>show(current+1,kind)
+$('alt').onclick=()=>show(6,'alt')
+$('close').onclick=()=>dialog.close()
+$('enhance').onchange=e=>document.body.classList.toggle('unmarked',!e.target.checked)
+dialog.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();show(current+(e.key==='ArrowRight'?1:-1),kind)}}
+dialog.onclick=e=>{if(e.target===dialog && !dialog.matches(':hover'))dialog.close()}
+render('both')
+</script>
+</html>

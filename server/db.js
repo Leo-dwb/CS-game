@@ -73,7 +73,7 @@ export const who = (req) =>
   db.prepare('SELECT email FROM sessions WHERE id=? AND until>?').get(cookie(req), Date.now())?.email
 const coords = z.number().min(-1000).max(2000)
 const shape = z.object({
-  tool: z.enum(['pen', 'arrow', 'line', 'text', 'T', 'CT', 'bomb', 'smoke', 'flash', 'fire', 'he']),
+  tool: z.enum(['pen', 'arrow', 'line', 'text', 'T', 'CT', 'bomb', 'smoke', 'flash', 'fire', 'incendiary', 'he']),
   x: coords,
   y: coords,
   color: z.string().regex(/^#[0-9a-f]{6}$/i),

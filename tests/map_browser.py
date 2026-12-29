@@ -84,7 +84,26 @@ def board_checks(b,phone=False):
     p.mouse.click(*dst)
     p.wait_for_timeout(520)
     verify(0,dst)
+    for tool,x,y in [('烟雾',583,388),('T 火',582,552),('CT 火',650,485),('闪光',654,601),('手雷',551,644)]:
+        click(p,tool)
+        origin()
+        p.mouse.click(*canvas.evaluate("""(e,[x,y])=>{
+          const pos=new DOMPoint(x,y).matrixTransform(e.getScreenCTM())
+          return [pos.x,pos.y]
+        }""",[x,y]))
+    p.reload()
+    expect(canvas.locator('[data-effect]')).to_have_count(5)
+    for kind,r in [('smoke',144),('fire',150),('incendiary',110)]:
+        effect=canvas.locator(f'[data-effect="{kind}"]')
+        assert math.isclose(float(effect.get_attribute('data-radius')),r/7)
+        expect(effect.locator('circle, polygon')).to_have_count(1)
+        if kind=='smoke':expect(effect.locator('circle')).to_have_count(1)
+    for kind in ['flash','he']:
+        effect=canvas.locator(f'[data-effect="{kind}"]')
+        expect(effect.locator('path')).to_have_count(1)
+        expect(effect.locator('circle, polygon, text')).to_have_count(0)
     if not phone:
+        canvas.screenshot(path='.evidence/utility-board.png')
         with p.expect_download() as dl:click(p,'导出')
         with open(dl.value.path(),'rb') as img:
             header=img.read(24)
@@ -129,6 +148,11 @@ def split_and_loadout(b,phone):
     click(page,'撤回发枪')
     expect(page.get_by_label('A3 武器')).to_have_value('0')
     expect(page.locator('.loadout strong')).to_have_text(['$800']*5)
+    page.get_by_label('A3 武器').select_option('4')
+    click(page,'A1 护甲和道具')
+    click(page,'发枪')
+    click(page,'撤回发枪')
+    expect(page.get_by_label('A3 武器')).to_have_value('4')
     page.get_by_label('A1 武器').select_option('1')
     click(page,'A1 增加烟雾弹')
     click(page,'A1 增加闪光弹')
@@ -146,20 +170,17 @@ def split_and_loadout(b,phone):
     expect(page.get_by_label('A5 增加闪光弹')).to_be_disabled()
     expect(page.get_by_label('A1 武器').locator('option[value="9"]')).to_be_disabled()
     click(page,'32 夹 A')
-    def lanes():
-        return page.locator('[data-lane]').evaluate_all("els=>[...new Set(els.map(e=>e.dataset.group+':'+e.dataset.lane))].sort()")
-    expect(page.locator('[data-lane="Tm"]')).to_have_count(3)
-    assert len(set(page.locator('[data-lane="Tm"]').evaluate_all("els=>els.map(e=>e.getAttribute('points'))")))==3
-    mid=['0:Tm','0:mM','0:Mw','0:wA']
-    assert lanes()==sorted(mid+['1:Ta','1:aA'])
+    expect(page.locator('.team-routes > div').first).to_contain_text('拱门')
+    expect(page.locator('.team-routes > div').last).to_contain_text('A 坡')
+    expect(page.locator('.battlefield [data-lane]')).to_have_count(0)
     click(page,'A2 · 宫殿')
     click(page,'第二时间')
-    assert lanes()==sorted(mid+['1:Tp','1:pA'])
+    expect(page.locator('.team-routes > div').last).to_contain_text('宫殿')
     expect(page.locator('.loadout strong')).to_have_text(['$0','$100','$0','$150','$0'])
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
     click(page,'开始回合')
     see(page,'战术卡')
-    assert lanes()==sorted(mid+['1:Tp','1:pA'])
+    expect(page.locator('.battlefield [data-lane]')).to_have_count(0)
     guns=['P250','沙漠之鹰','Tec-9','Glock-18','Glock-18']
     expect(page.locator('.unit-gun span')).to_have_text(guns)
     expect(page.locator('.unit-gun small')).to_have_text(['无甲 · 烟闪','无甲 · 空','无甲 · 雷','半甲 · 空','无甲 · 闪闪火'])
@@ -184,6 +205,9 @@ def split_and_loadout(b,phone):
     page.reload()
     expect(page.locator('.unit-gun span')).to_have_text(guns)
     click(page,'投掷高爆雷')
+    grenade=svg.locator('[data-effect="he"]')
+    expect(grenade.locator('path')).to_have_count(1)
+    expect(grenade.locator('circle, polygon, text')).to_have_count(0)
     expect(page.get_by_label('投掷高爆雷')).to_be_disabled()
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1')
     page.close()
@@ -208,14 +232,11 @@ def game_checks(b):
     expect(auto).not_to_be_checked()
     assert a.locator('.match-side').first.get_attribute('data-side')=='T'
     assert a.locator('.match-side').last.get_attribute('data-side')=='CT'
-    assert a.locator('[data-lane]').evaluate_all("els=>els.every(e=>e.getAttribute('stroke')==='#ffcf45')")
-    def lanes():
-        return a.locator('[data-lane]').evaluate_all("els=>[...new Set(els.map(e=>e.dataset.group+':'+e.dataset.lane))].sort()")
-    preview=lanes()
-    assert preview==sorted(['0:Tt','0:tu','0:ub','0:bB','1:Tm','1:mM','1:Ms','1:sB']),preview
+    expect(a.locator('.team-routes > div').first).to_contain_text('B 二楼')
+    expect(a.locator('.team-routes > div').last).to_contain_text('B 小')
     click(a,'开始回合')
     see(a,'战术卡')
-    assert preview==lanes()
+    expect(a.locator('.battlefield [data-lane]')).to_have_count(0)
     expect(auto).not_to_be_checked()
     auto.click()
     expect(auto).to_be_checked()
@@ -223,15 +244,27 @@ def game_checks(b):
     see(a,'战术卡')
     expect(auto).to_be_checked()
     expect(a.locator('[data-unit^="A"][data-side="T"]')).to_have_count(5)
-    assert any(x.endswith(':bB') for x in lanes())
+    count,refresh=a.evaluate("""async()=>{
+        const frames=new Set(),t=performance.now()
+        let n=0
+        while(performance.now()-t<1500){
+            await new Promise(requestAnimationFrame)
+            n++
+            frames.add(document.querySelector('[data-unit="A1"]').getAttribute('transform'))
+        }
+        const seconds=(performance.now()-t)/1000
+        return [frames.size/seconds,n/seconds]
+    }""")
+    print('Moving marker updates/s',round(count,1),'browser frames/s',round(refresh,1))
+    assert count>min(55,refresh*.9) and count>25
     click(a,'1 组')
-    assert all(x.startswith('0:') for x in lanes())
+    expect(a.locator('[data-unit] circle[stroke="white"][r="24"]')).to_have_count(3)
     click(a,'转 A')
     see(a,'1 组 · 转 A')
-    assert any(x.endswith('A') for x in lanes())
-    assert all(x.startswith('0:') for x in lanes())
+    expect(a.locator('.unit-list > div').first).to_contain_text('A 区')
+    expect(a.locator('.unit-list > div').last).to_contain_text('B 区')
     a.close()
-    print('PASS group counts, split preview equals live routes, reconnect and group command')
+    print('PASS group counts, smooth markers, hidden lines, reconnect and group command')
 
 if __name__=='__main__':
     with sync_playwright() as pw:

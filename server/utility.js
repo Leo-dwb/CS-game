@@ -2,8 +2,18 @@ import { byMap, dist, lanePosition, path } from '../shared/maps.js'
 import { routeLength } from '../shared/tactics.js'
 import { clearLine, terrain } from './terrain.js'
 import { kinds } from '../shared/cards.js'
+import { areaRadius } from '../shared/overview.js'
 
-const smokeRadius = 46
+export function burning(s, p) {
+  return s.fx.some(
+    (e) =>
+      e.kind === 'flame' &&
+      e.life > 0 &&
+      p.f === e.f &&
+      dist(e, p) < e.radius &&
+      clearLine(terrain(byMap[s.map].slug, e.f), e, p),
+  )
+}
 
 export function blockedBySmoke(s, a, b) {
   const dx = b.x - a.x,
@@ -13,16 +23,32 @@ export function blockedBySmoke(s, a, b) {
   return s.fx.some((f) => {
     if (f.kind !== 'smoke' || f.f !== a.f || f.life <= 0) return false
     const k = Math.max(0, Math.min(1, ((f.x - a.x) * dx + (f.y - a.y) * dy) / len))
-    return (a.x + dx * k - f.x) ** 2 + (a.y + dy * k - f.y) ** 2 < f.radius ** 2
+    const nearest = { x: a.x + dx * k, y: a.y + dy * k }
+    const gap = f.radius ** 2 - ((nearest.x - f.x) ** 2 + (nearest.y - f.y) ** 2)
+    if (gap <= 0) return false
+    const grid = terrain(byMap[s.map].slug, f.f)
+    if (clearLine(grid, f, nearest)) return true
+    // The nearest point may be behind a corner while the rest of the
+    // sightline crosses the visible edge of the smoke.
+    const step = 2 / Math.sqrt(len)
+    for (let d = step; d * d * len < gap; d += step) {
+      for (const t of [k - d, k + d]) {
+        if (t >= 0 && t <= 1) {
+          const p = { x: a.x + dx * t, y: a.y + dy * t }
+          if (dist(f, p) < f.radius && clearLine(grid, f, p)) return true
+        }
+      }
+    }
+    return false
   })
 }
 
 export function deploy(s, u, kind, point) {
   if (!kinds.includes(kind) || !u.gear[kind] || u.hp <= 0 || u.f !== point.f) return false
   u.gear[kind]--
-  const [life, radius] = { smoke: [5.5, smokeRadius], flash: [1.1, 144], he: [0.75, 95], flame: [4, 52] }[
-    kind
-  ]
+  const life = { smoke: 5.5, flash: 1.1, he: 0.75, flame: 4 }[kind]
+  const type = kind === 'flame' ? (u.team === s.attack ? 'fire' : 'incendiary') : kind
+  const radius = areaRadius(byMap[s.map].slug, type) ?? { flash: 144, he: 95 }[kind]
   const fx = {
     kind,
     team: u.team,
@@ -51,13 +77,23 @@ export function utilityHits(s, dt) {
     if (fx.kind !== 'flame' && fx.kind !== 'he') continue
     const flame = fx.kind === 'flame'
     if (!flame && fx.exploded) continue
-    if (flame && s.fx.some((e) => e.kind === 'smoke' && e.f === fx.f && dist(e, fx) <= e.radius)) {
+    const grid = terrain(byMap[s.map].slug, fx.f)
+    if (
+      flame &&
+      s.fx.some(
+        (e) =>
+          e.kind === 'smoke' &&
+          e.f === fx.f &&
+          e.life > 0 &&
+          dist(e, fx) <= e.radius &&
+          clearLine(grid, e, fx),
+      )
+    ) {
       fx.life = 0
       continue
     }
     if (!flame) fx.exploded = true
     const owner = s.units.find((u) => u.id === fx.owner)
-    const grid = terrain(byMap[s.map].slug, fx.f)
     for (const e of s.units) {
       if (e.hp <= 0 || e.team === fx.team || e.f !== fx.f) continue
       const d = dist(fx, e)
@@ -91,7 +127,7 @@ export function autoUtility(s, notify) {
   const waiting = new Set()
   for (const k of ['A', 'B']) {
     const team = s.teams[k]
-    if (team.plan.auto === false) continue
+    if (team.plan.auto === false || team.sync) continue
     if (k === s.attack ? s.planted : !s.planted) continue
     const done = (team.executions ??= {})
     for (const site of ['A', 'B']) {

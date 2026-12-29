@@ -3,8 +3,10 @@ import assert from 'node:assert/strict'
 import { byMap, maps, dist } from '../shared/maps.js'
 import { presetPlan } from '../shared/tactics.js'
 import { gameAction, gameView, newGame, tick } from '../server/game.js'
-import { blockedBySmoke, deploy } from '../server/utility.js'
+import { blockedBySmoke, burning, deploy, utilityHits } from '../server/utility.js'
 import { terrain, clearLine } from '../server/terrain.js'
+import { areaRadius } from '../shared/overview.js'
+import { areaOutline, stride } from '../shared/terrain.js'
 
 import { emptyGear, grenadeCount } from '../shared/cards.js'
 const standard = () => Array.from({ length: 5 }, () => ({ ...emptyGear(), smoke: 1, flash: 1 }))
@@ -22,6 +24,57 @@ const inventory = (s, k) => s.units.filter((u) => u.team === k).reduce((n, u) =>
 const advance = (s, n) => {
   for (let i = 0; i < n; i++) tick(s, 0.1)
 }
+
+test('both teams use the radar footprint for smoke and their own fire grenade on every map', () => {
+  for (const map of maps) {
+    const s = match(map.id)
+    for (const team of ['A', 'B']) {
+      const u = s.units.find((u) => u.team === team)
+      u.gear.flame = 1
+      assert.ok(deploy(s, u, 'smoke', u))
+      assert.equal(s.fx.at(-1).radius, areaRadius(map.slug, 'smoke'))
+      assert.ok(deploy(s, u, 'flame', u))
+      assert.equal(s.fx.at(-1).radius, areaRadius(map.slug, team === s.attack ? 'fire' : 'incendiary'))
+    }
+  }
+})
+
+test('area edges reach the radius in the open and stop at the first wall', () => {
+  const grid = new Uint8Array(stride ** 2).fill(1)
+  assert.equal(areaOutline(grid, 100, 100, 30), null)
+  for (let y = 0; y < stride; y++) grid[y * stride + 55] = 0
+  const points = areaOutline(grid, 100, 100, 30)
+    .split(' ')
+    .map((p) => p.split(',').map(Number))
+  assert.ok(points.every(([x]) => x <= 10.5))
+  assert.ok(points.some(([x]) => x === -30))
+  // A landing on the edge of the blocked cell must not restore a full circle.
+  const edge = areaOutline(grid, 110, 100, 30)
+    .split(' ')
+    .map((p) => p.split(',').map(Number))
+  assert.ok(edge.every(([x, y]) => x <= 0.5 && Math.hypot(x, y) < 30.01))
+})
+
+test('the Mirage connector wall stops smoke, fire damage, avoidance and extinguishing', () => {
+  const s = match()
+  const center = byMap.Mirage.points.w
+  const [a, b] = [s.units[0], s.units[5]]
+  s.units = [a, b]
+  Object.assign(a, center)
+  Object.assign(b, { x: 494, y: 542, f: 0 })
+  const end = { ...b, y: 562 }
+  const grid = terrain('mirage')
+  assert.ok(clearLine(grid, b, end) && !clearLine(grid, b, center))
+  assert.ok(deploy(s, a, 'smoke', center))
+  assert.ok(dist(s.fx[0], b) < s.fx[0].radius)
+  assert.equal(blockedBySmoke(s, b, end), false)
+  b.gear.flame = 1
+  assert.ok(deploy(s, b, 'flame', b))
+  assert.ok(dist(s.fx[1], a) < s.fx[1].radius)
+  assert.deepEqual(utilityHits(s, 0.1), [])
+  assert.ok(burning(s, b))
+  assert.equal(burning(s, a), false)
+})
 
 test('all seven maps execute one smoke followed by one flash before entry, including the lower floor', () => {
   for (const map of maps)

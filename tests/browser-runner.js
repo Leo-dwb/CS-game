@@ -24,7 +24,7 @@ try {
   await once(app.stdout, 'data', { signal: AbortSignal.timeout(7500) })
   for (const script of process.argv.includes('--match')
     ? ['tests/long_match.py']
-    : ['tests/layout.py', 'tests/map_browser.py', 'tests/browser.py']) {
+    : ['tests/layout.py', 'tests/demo_browser.py', 'tests/map_browser.py', 'tests/browser.py']) {
     const test = spawn(process.env.PYTHON || 'python', ['-X', 'utf8', '-u', script], {
       stdio: 'inherit',
       env: { ...process.env, MP_URL: 'http://127.0.0.1:' + port },

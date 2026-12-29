@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Bot,
   UserRound,
@@ -34,6 +34,7 @@ import {
   gearFor,
   bill,
   giveGun,
+  chooseOwnGun,
   payersFor,
   keepEquipment,
   gunCost,
@@ -45,7 +46,6 @@ import {
   bombSeconds,
 } from '../shared/cards.js'
 import { maps, byMap } from '../shared/maps.js'
-import { formation, track, trackPosition } from '../shared/tracks.js'
 import { tempos, choices, playInfo, presetPlan, timing, mirageMidSplit } from '../shared/tactics.js'
 import {
   Page,
@@ -63,7 +63,7 @@ import {
   useApp,
   go,
 } from './ui.jsx'
-import { Plane, markerScale, MapCredit } from './radar.jsx'
+import { Plane, markerScale, MapCredit, utilityLayers } from './radar.jsx'
 const icons = [Flag, Target, Flag, Flame, Footprints, Wind, Shield, RotateCcw]
 const colors = { T: '#ffcf45', CT: '#54bfff' }
 const faction = (s, team) => (s.attack === team ? 'T' : 'CT')
@@ -169,6 +169,11 @@ function WeaponShop({ team, role, attack, plan, set }) {
   const offer = giveGun(plan, team.saved, slot, dest, gun)
   const quoted = bill(offer, attack, team.saved)
   const offered = payers[dest] === slot && selected[dest] === gun
+  const beforeGift = useRef({})
+  function sendGun() {
+    if (payers[dest] === dest) beforeGift.current[dest] = selected[dest]
+    set(offer)
+  }
   const held = (i, k) =>
     k !== 0 && team.saved?.[i]?.kit === k && !payers.some((p, j) => p === i && i !== j && selected[j] === k)
   function price(i, k) {
@@ -177,13 +182,8 @@ function WeaponShop({ team, role, attack, plan, set }) {
     return held(i, k) ? '保留' : cash(gunCost(k, attack))
   }
   function ownGun(i, id) {
-    const loadout = [...selected],
-      next = [...payers]
-    const sender = next[i]
-    if (sender !== i && invoices[i].retained && !loadout[sender]) loadout[sender] = selected[i]
-    loadout[i] = id
-    next[i] = i
-    set({ ...plan, loadout, payers: next })
+    delete beforeGift.current[i]
+    set(chooseOwnGun(plan, team.saved, i, id))
   }
   const total = balances.reduce((n, x) => n + x, 0)
   const spent = costs.reduce((n, x) => n + x, 0)
@@ -203,7 +203,7 @@ function WeaponShop({ team, role, attack, plan, set }) {
           </strong>
         }
       >
-        队员配装
+        队员配装与发枪
       </Section>
       <div className="shop-actions">
         <button
@@ -213,7 +213,7 @@ function WeaponShop({ team, role, attack, plan, set }) {
           全队推荐
         </button>
         <button disabled={team.ready} onClick={() => set({ ...plan, ...keepEquipment(team.saved) })}>
-          {team.saved?.some(Boolean) ? '仅留保装' : '全队清空'}
+          {team.saved?.some(Boolean) ? '只留上轮装备' : '全队清空'}
         </button>
         <select
           aria-label="全队换枪"
@@ -343,7 +343,7 @@ function WeaponShop({ team, role, attack, plan, set }) {
             <button
               type="button"
               disabled={team.ready || offered || quoted[slot].total > balances[slot]}
-              onClick={() => set(offer)}
+              onClick={sendGun}
             >
               发枪
             </button>
@@ -353,9 +353,9 @@ function WeaponShop({ team, role, attack, plan, set }) {
               {offered
                 ? '已安排发枪'
                 : quoted[slot].total > balances[slot]
-                  ? '发枪余额不足'
-                  : quoted[dest].retained
-                    ? '免费转交保枪，持枪人改用自带手枪或另购枪械'
+                  ? '发枪还差 ' + cash(quoted[slot].total - balances[slot]) + '，可调整自己的配装'
+                  : held(slot, gun)
+                    ? '免费转交保枪，发枪人可另购枪械'
                     : name + ' 代购，发枪后余额 ' + cash(balances[slot] - quoted[slot].total)}
             </span>
           </div>
@@ -369,7 +369,10 @@ function WeaponShop({ team, role, attack, plan, set }) {
                     {i + 1} · {gunName(selected[i], attack)} ·{' '}
                     {invoices[i].retained ? '保枪转交' : cash(gunCost(selected[i], attack))}
                   </span>
-                  <button disabled={team.ready} onClick={() => ownGun(i, team.saved?.[i]?.kit ?? 0)}>
+                  <button
+                    disabled={team.ready}
+                    onClick={() => ownGun(i, beforeGift.current[i] ?? team.saved?.[i]?.kit ?? 0)}
+                  >
                     撤回发枪
                   </button>
                 </div>
@@ -643,136 +646,59 @@ function Deployment({ s, room, send }) {
         <Battlefield s={s} preview={plan} role={room.role} />
         <p className="note">
           {tactics.release
-            ? '圆点是集结位，开局约 ' + Math.round(tactics.release) + ' 秒后统一推进。'
+            ? '开局约 ' + Math.round(tactics.release) + ' 秒后结束集结。'
             : '开局立即沿所选路线推进。'}
-          {attack ? '1 号携带 C4。' : '下包后可用回防卡转点。'}
+          {attack
+            ? '夹击时两路在入口互等，提速卡可直接进点。1 号携带 C4。'
+            : '下包后自动回防，架枪卡可让队员留守。'}
         </p>
       </Panel>
     </div>
   )
 }
-function RouteLines({ s, preview, role, group, f, scale }) {
-  const color = colors[faction(s, role)]
-  const map = byMap[s.map],
-    spawn = s.attack === role ? 'T' : 'C'
-  const lines = new Map()
-  const marks = []
-  function include(from, keys, i, lane = 0, travel = 0) {
-    for (const to of keys) {
-      const id = i + from + to + ':' + (map.points[from].f === map.points[to].f ? lane : 0)
-      if (!lines.has(id) || lines.get(id).travel > travel) lines.set(id, { id, i, from, to, lane, travel })
-      from = to
-      travel = 0
+// Keep React on the snapshot clock. Only the marker's SVG transforms need
+// to change each display frame. Invisible enemies unmount immediately.
+function UnitMarker({ unit, scale, side, live, children }) {
+  const node = useRef(null),
+    drawn = useRef(null)
+  const { x, y, f, hp, angle, id } = unit
+  useLayoutEffect(() => {
+    const to = { x, y, f, a: angle ?? 0 }
+    const from = drawn.current
+    const arrow = node.current.querySelector('[data-heading]')
+    function paint(p) {
+      node.current.setAttribute('transform', 'translate(' + p.x + ' ' + p.y + ') scale(' + scale + ')')
+      if (arrow) arrow.setAttribute('transform', 'rotate(' + (p.a * 180) / Math.PI + ')')
+      drawn.current = p
     }
-  }
-  if (preview) {
-    const tactic = timing(map, spawn, preview)
-    preview.groups.forEach((i, player) => {
-      const keys = tactic.routes[i],
-        { lane, stop } = formation(preview, tactic, player)
-      include(spawn, keys, i, lane)
-      const target = map.points[keys.at(-1)]
-      if (target.f === f && preview.groups.indexOf(i) === player)
-        marks.push(
-          <circle
-            key={'goal' + i}
-            cx={target.x}
-            cy={target.y}
-            r={(38 + i * 10) * scale}
-            stroke={color}
-            strokeWidth={4 * scale}
-            fill="none"
-          />,
-        )
-      if (!tactic.release) return
-      let remain = stop,
-        from = spawn
-      for (const to of keys) {
-        const len = map.costs[from + to]
-        if (remain < len) {
-          const pos = trackPosition(map, from, to, lane, remain)
-          if (map.points[from].f === f)
-            marks.push(
-              <circle
-                key={'stop' + player}
-                cx={pos.x}
-                cy={pos.y}
-                r={11 * scale}
-                stroke="#0b1721"
-                strokeWidth={3 * scale}
-                fill={color}
-              />,
-            )
-          break
-        }
-        remain -= len
-        from = to
+    if (!live || !hp || !from || from.f !== f || Math.hypot(x - from.x, y - from.y) > 40) {
+      paint(to)
+      return
+    }
+    const turn = Math.atan2(Math.sin(to.a - from.a), Math.cos(to.a - from.a))
+    // Start each new segment at the last displayed frame. A snapshot can
+    // arrive after the browser has already sampled the current frame time.
+    const start = document.timeline.currentTime ?? performance.now()
+    let frame
+    function animate(now) {
+      const t = Math.min(1, Math.max(0, (now - start) / 105))
+      if (t >= 1) {
+        paint(to)
+        return
       }
-    })
-  } else if (s.phase === 'live') {
-    for (const u of s.units)
-      if (u.team === role && u.hp > 0 && u.mode !== 'hold' && (group === -1 || u.group === group))
-        include(u.at, u.path, u.group, u.lane, u.travel)
-  }
-  const strokes = []
-  const underlay = []
-  for (const { id, i, from, to, lane, travel } of lines.values()) {
-    const a = map.points[from],
-      b = map.points[to]
-    if (a.f !== f && b.f !== f) continue
-    if (a.f !== b.f) {
-      const gate = a.f === f ? a : b
-      marks.push(
-        <g key={id} transform={'translate(' + gate.x + ' ' + gate.y + ') scale(' + scale + ')'}>
-          <circle r="21" stroke={color} strokeDasharray="7 5" fill="#071a2add" strokeWidth="3" />
-          <text y="8" fontSize="24" fill={color} fontWeight="700" textAnchor="middle">
-            {a.f < b.f ? '↓' : '↑'}
-          </text>
-        </g>,
-      )
-      continue
+      paint({ x: from.x + (x - from.x) * t, y: from.y + (y - from.y) * t, a: from.a + turn * t, f })
+      frame = requestAnimationFrame(animate)
     }
-    const pos = trackPosition(map, from, to, lane, travel)
-    const line = [pos, ...track(map, from, to, lane).points.slice(pos.i)]
-      .map((v) => v.x + ',' + v.y)
-      .join(' ')
-    underlay.push(
-      <polyline
-        key={id}
-        points={line}
-        fill="none"
-        stroke="#071629"
-        strokeWidth={6 * scale}
-        strokeLinejoin="round"
-      />,
-    )
-    strokes.push(
-      <polyline
-        key={id}
-        data-lane={from + to}
-        data-track={lane}
-        data-group={i}
-        points={line}
-        fill="none"
-        stroke={color}
-        strokeWidth={3 * scale}
-        strokeLinejoin="round"
-        strokeLinecap="round"
-        strokeDasharray={(i ? 1 : 15) * scale + ' ' + (i ? 10 : 12) * scale}
-      />,
-    )
-  }
+    frame = requestAnimationFrame(animate)
+    return () => cancelAnimationFrame(frame)
+  }, [x, y, f, angle, scale, live, !!hp])
   return (
-    <g pointerEvents="none">
-      <g opacity={preview ? 0.7 : 0.35}>{underlay}</g>
-      <g opacity={preview ? 1 : 0.82}>{strokes}</g>
-      {marks}
+    <g ref={node} data-unit={id} data-side={side} opacity={hp ? 1 : 0.42}>
+      {children}
     </g>
   )
 }
 
-// Keep the center on the simulation coordinate. Stack only coincident teammates;
-// moving a badge sideways when another player approaches makes it jump off a lane.
 function unitStacks(units, floor, role) {
   const stacks = new Map()
   for (const u of units) {
@@ -827,6 +753,18 @@ function Battlefield({ s, preview, role, group }) {
     if (d?.id === e.pointerId)
       look(zoom, d.x - (e.clientX - d.left) / d.width, d.y - (e.clientY - d.top) / d.height)
   }
+  const effects = preview ? [] : s.fx.filter((e) => e.f === f)
+  // In the simulation "fire" denotes a gun tracer, "flame" a burning grenade.
+  const { areas, icons } = utilityLayers(
+    byMap[s.map],
+    f,
+    effects
+      .filter((e) => e.kind !== 'fire')
+      .map((e) => ({
+        ...e,
+        kind: e.kind === 'flame' ? (e.team === s.attack ? 'fire' : 'incendiary') : e.kind,
+      })),
+  )
   const bomb = !preview && (s.planted ? points[s.planted] : (s.bomb?.spot ?? points[s.bomb?.drop]))
   return (
     <div className="battlefield">
@@ -851,39 +789,8 @@ function Battlefield({ s, preview, role, group }) {
           drag.current = null
         }}
       >
-        <Plane map={s.map} floor={f} surface="original">
-          <RouteLines s={s} preview={preview} role={role} group={group} f={f} scale={scale} />
-        </Plane>
-        <defs>
-          <radialGradient id="smoke-screen">
-            <stop stopColor="#e1ebf9" stopOpacity="0.88" />
-            <stop offset=".75" stopColor="#91a3b9" stopOpacity="0.85" />
-            <stop offset="1" stopColor="#8096ac" stopOpacity=".32" />
-          </radialGradient>
-        </defs>
-        {!preview &&
-          s.fx
-            .filter((e) => e.f === f && e.kind === 'smoke')
-            .map((e, i) => (
-              <g
-                key={i}
-                data-effect="smoke"
-                transform={'translate(' + e.x + ' ' + e.y + ')'}
-                opacity={Math.min(1, e.life * 2)}
-              >
-                <circle
-                  r={e.radius}
-                  fill="url(#smoke-screen)"
-                  stroke="#e3ebf5"
-                  strokeWidth="2"
-                  strokeDasharray="7 5"
-                />
-                <rect x="-33" y="-13" rx="8" width="66" height="26" fill="#0a1a2dcf" />
-                <text textAnchor="middle" y="6" fontSize="18" fill="white" fontWeight="600">
-                  烟 {e.life.toFixed(1)}
-                </text>
-              </g>
-            ))}
+        <Plane map={s.map} floor={f} surface="original" />
+        {areas}
         {bomb && bomb.f === f && (
           <g transform={'translate(' + bomb.x + ' ' + bomb.y + ') scale(' + scale + ')'}>
             <circle r="56" stroke="#ff573c" strokeWidth="6" fill="#ff472938" />
@@ -902,77 +809,20 @@ function Battlefield({ s, preview, role, group }) {
             )}
           </g>
         )}
-        {!preview &&
-          s.fx
-            .filter((x) => x.f === f && x.kind !== 'smoke')
-            .map((e, i) =>
-              e.kind === 'fire' ? (
-                <line
-                  key={i}
-                  x1={e.x}
-                  y1={e.y}
-                  x2={e.X}
-                  y2={e.Y}
-                  stroke={colors[faction(s, e.team)]}
-                  strokeWidth="3"
-                  opacity={e.life * 4}
-                />
-              ) : e.kind === 'flame' || e.kind === 'he' ? (
-                <g
-                  key={i}
-                  data-effect={e.kind}
-                  transform={'translate(' + e.x + ' ' + e.y + ')'}
-                  opacity={Math.min(1, e.life * 3)}
-                >
-                  <circle
-                    r={e.radius}
-                    stroke={e.kind === 'flame' ? '#ff9c47' : '#ff6255'}
-                    strokeWidth={4}
-                    fill={e.kind === 'flame' ? '#ff772562' : '#ff503758'}
-                    strokeDasharray="8 4"
-                  />
-                  <text
-                    textAnchor="middle"
-                    fontSize="19"
-                    fill="white"
-                    fontWeight="bold"
-                    stroke="#411610"
-                    strokeWidth="4"
-                    paintOrder="stroke"
-                  >
-                    {e.kind === 'flame' ? '火 ' + e.life.toFixed(1) : '高爆雷'}
-                  </text>
-                </g>
-              ) : (
-                <g
-                  key={i}
-                  data-effect="flash"
-                  transform={'translate(' + e.x + ' ' + e.y + ')'}
-                  opacity={Math.min(1, e.life * 2)}
-                >
-                  <circle
-                    r={(e.radius ?? 144) * (1 - e.life * 0.73)}
-                    fill="#ffffff"
-                    fillOpacity={e.life * 0.27}
-                    stroke="#fff"
-                    strokeWidth="3"
-                  />
-                  <path d="M0 -44L6 -7L44 0L6 7L0 44L-6 7L-44 0L-6 -7Z" fill="white" />
-                  <text
-                    y="-49"
-                    fill="white"
-                    textAnchor="middle"
-                    fontSize="21"
-                    fontWeight="bold"
-                    stroke="#162133"
-                    strokeWidth="4"
-                    paintOrder="stroke"
-                  >
-                    闪
-                  </text>
-                </g>
-              ),
-            )}
+        {effects
+          .filter((e) => e.kind === 'fire')
+          .map((e, i) => (
+            <line
+              key={i}
+              x1={e.x}
+              y1={e.y}
+              x2={e.X}
+              y2={e.Y}
+              stroke={colors[faction(s, e.team)]}
+              strokeWidth="3"
+              opacity={e.life * 4}
+            />
+          ))}
         {unitStacks(units, f, role).map((stack) => {
           const u = stack[0],
             mine = u.team === role,
@@ -980,13 +830,7 @@ function Battlefield({ s, preview, role, group }) {
           const side = faction(s, u.team),
             c = colors[side]
           return (
-            <g
-              key={u.id}
-              data-unit={u.id}
-              data-side={side}
-              transform={'translate(' + u.x + ' ' + u.y + ') scale(' + scale + ')'}
-              opacity={u.hp ? 1 : 0.42}
-            >
+            <UnitMarker key={u.id} unit={u} side={side} scale={scale} live={s.phase === 'live'}>
               <title>
                 {side} · {stack.map((member) => member.id).join(' · ')}
               </title>
@@ -996,13 +840,24 @@ function Battlefield({ s, preview, role, group }) {
                     <circle r="24" stroke="white" fill="none" strokeWidth="2" />
                   )}
                   {mine && Number.isFinite(u.angle) && (
-                    <path
-                      d="M13 -7L24 0L13 7Z"
-                      transform={'rotate(' + (u.angle * 180) / Math.PI + ')'}
-                      fill={c}
-                      stroke="#071629"
-                      strokeWidth="2"
-                    />
+                    <g data-heading="">
+                      <path d="M13 -7L24 0L13 7Z" fill={c} stroke="#071629" strokeWidth="2" />
+                      {u.peeking && (
+                        <path
+                          d="M22 -13 Q32 0 22 13"
+                          fill="none"
+                          stroke="white"
+                          strokeWidth="3"
+                          strokeLinecap="round"
+                        />
+                      )}
+                    </g>
+                  )}
+                  {mine && u.waiting && (
+                    <g fill={c} stroke="#071629" strokeWidth="1">
+                      <rect x="-7" y="19" width="5" height="12" rx="1" />
+                      <rect x="2" y="19" width="5" height="12" rx="1" />
+                    </g>
                   )}
                   {u.blind > 0 && <circle r="19" stroke="white" strokeWidth="5" fill="none" />}
                   <circle r={many ? 20 : 15} fill={c} stroke="#101828" strokeWidth="3" />
@@ -1019,9 +874,10 @@ function Battlefield({ s, preview, role, group }) {
               ) : (
                 <path d="M-9 -9L9 9 M9 -9L-9 9" stroke={c} strokeWidth="6" />
               )}
-            </g>
+            </UnitMarker>
           )
         })}
+        {icons}
       </svg>
       <div className="battlefield-footer">
         <MapCredit label="雷达 © Valve · 寻路数据" />
@@ -1260,18 +1116,33 @@ export function Game({ room, send }) {
                           </small>
                         </span>
                         <span>{labels[u.dest] || '取包'}</span>
-                        <span>
+                        <span
+                          style={
+                            u.hp && (u.peeking || u.covering || u.helping === '支援')
+                              ? { color: 'var(--team-color)', fontWeight: 700 }
+                              : undefined
+                          }
+                        >
                           {!u.hp
                             ? '阵亡'
                             : u.id === s.bomb?.retriever && s.bomb?.drop
                               ? '取包'
-                              : u.stage?.remaining === 0
-                                ? '集结'
-                                : u.mode === 'hold' || (u.post && u.post.x === u.x && u.post.y === u.y)
-                                  ? '架枪'
-                                  : !u.path.length
-                                    ? '选位'
-                                    : orderName[u.mode]}
+                              : u.covering ||
+                                (u.waiting
+                                  ? '等夹击'
+                                  : u.stage?.remaining === 0
+                                    ? '集结'
+                                    : u.mode === 'hold'
+                                      ? '架枪'
+                                      : u.helping ||
+                                        u.intent ||
+                                        (u.post && u.post.x === u.x && u.post.y === u.y
+                                          ? '架枪'
+                                          : !u.path.length
+                                            ? '选位'
+                                            : u.syncPace
+                                              ? '搜点'
+                                              : orderName[u.mode]))}
                         </span>
                         <strong>{u.hp} HP</strong>
                       </div>
@@ -1292,7 +1163,8 @@ export function Game({ room, send }) {
           <div className="stack reading">
             <p>
               黄色代表 T，蓝色代表
-              CT。长虚线是一组，点线是二组。队员到达后自动分散架枪，箭头指向观察方向。每回合有 {roundSeconds}
+              CT。点选分组会高亮队员，箭头表示朝向。夹击时快的一路在入口等另一组，暂停标记表示正在等队友。使用提速卡可取消等待。每回合有{' '}
+              {roundSeconds}
               秒，进攻方到达包点后自动用 2 秒下包，防守方需在 {bombSeconds} 秒内回到包点并连续拆包 3.5 秒。
             </p>
             <p>
@@ -1319,6 +1191,14 @@ export function Game({ room, send }) {
                 {c.info}
               </p>
             ))}
+            <p>
+              接敌时，队员会找能挡住视线的墙角，探身确认目标后开枪，再退回掩体。朝向箭头前的白弧表示探身。空地上没有合适掩体时，队员继续交火和走位。
+            </p>
+            <p>
+              附近队友会集火交战目标，队友阵亡后 5
+              秒内优先补枪。没有射击角度时，一名队友会就近支援，确认看见敌人后才开枪。战斗记录会标出支援和补枪击倒。
+            </p>
+            <p>防守方看到多人压点时会派人支援，下包后自动回防。架枪卡可让队员留在原地，主动转点指令优先。</p>
             <p>改变路线会恢复正常速度。战术卡共用 1.6 秒冷却，爆弹每次消耗小组一份投掷物。</p>
           </div>
         </Modal>

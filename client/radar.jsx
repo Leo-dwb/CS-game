@@ -1,5 +1,7 @@
 import React from 'react'
 import { byMap, mapFile, radarUrl } from '../shared/maps.js'
+import { areaRadius } from '../shared/overview.js'
+import { buildGrid, areaOutline } from '../shared/terrain.js'
 
 // The Untraded Authors, CC BY 4.0. Retain the source paths so lines stay crisp at any zoom.
 const sources = import.meta.glob('../shared/navigation/*.svg', {
@@ -232,8 +234,94 @@ export const Plane = React.memo(function Plane({
   )
 })
 
-export function Shape({ item: s, i, scale = 1 }) {
+const grids = new Map()
+const utilityLabels = { smoke: '烟雾弹', fire: '燃烧瓶', incendiary: '燃烧弹', flash: '闪光弹', he: '高爆雷' }
+const isIcon = (kind) => kind === 'flash' || kind === 'he'
+
+// Place brief detonations above players, but keep players visible in smoke and fire.
+export function utilityLayers(map, floor, effects) {
+  const areas = [],
+    icons = []
+  for (const effect of effects) {
+    const layer = isIcon(effect.kind) ? icons : areas
+    layer.push(<UtilityMarker key={layer.length} map={map} floor={floor} {...effect} />)
+  }
+  return { areas, icons }
+}
+
+// Coordinates and area radii are in radar space. Only point icons and
+// countdown text use the presentation scale of a cropped floor.
+function UtilityMarker({ map, floor, kind, x, y, life, radius, index }) {
+  const scale = markerScale(map.frames[floor])
+  const point = isIcon(kind)
+  const r = point ? null : (radius ?? areaRadius(map.slug, kind))
+  const file = mapFile(map, floor)
+  const smoke = kind === 'smoke'
+  const outline = React.useMemo(() => {
+    if (smoke || !r) return null
+    if (!grids.has(file)) {
+      const mesh = sources['../shared/navigation/de_' + file + '.svg']
+      grids.set(file, buildGrid(file, mesh))
+    }
+    return areaOutline(grids.get(file), x, y, r)
+  }, [file, x, y, r, smoke])
+  return (
+    <g
+      transform={'translate(' + x + ' ' + y + ')'}
+      data-index={index}
+      data-effect={kind}
+      data-radius={r}
+      opacity={life == null ? 1 : Math.min(1, life * 4)}
+    >
+      <title>{utilityLabels[kind]}</title>
+      {point ? (
+        <path
+          transform={'scale(' + scale + ')'}
+          d={
+            kind === 'flash'
+              ? 'M0 -21L5 -8L15 -15L9 -5L21 0L8 5L15 15L5 9L0 21L-5 8L-15 15L-9 5L-21 0L-8 -5L-15 -15L-5 -9Z'
+              : 'M-6 -10V-18H9L18 -6L14 -3L6 -13H4V-10A14 14 0 1 1 -6 -10Z M-8 -3H6M-9 4H7M-1 -7V12'
+          }
+          fill={kind === 'flash' ? '#fff47a' : '#ff785e'}
+          stroke="#101926"
+          strokeWidth="3"
+          strokeLinejoin="round"
+          pointerEvents={index == null ? 'none' : 'bounding-box'}
+        />
+      ) : (
+        <g
+          fill={smoke ? '#b8cce1' : '#ff621f'}
+          fillOpacity={smoke ? 0.75 : 0.68}
+          stroke={smoke ? '#eef6ff' : '#ffbd58'}
+          strokeWidth="1.8"
+          strokeLinejoin="round"
+        >
+          {outline ? <polygon points={outline} /> : <circle r={r} />}
+        </g>
+      )}
+      {r && life != null && (
+        <text
+          textAnchor="middle"
+          y=".34em"
+          fontSize={Math.min(17 * scale, r * 0.78)}
+          fontWeight="700"
+          fill="white"
+          stroke="#142032"
+          strokeWidth="3"
+          paintOrder="stroke"
+        >
+          {life.toFixed(1)}
+        </text>
+      )}
+    </g>
+  )
+}
+
+export function Shape({ item: s, i, map, scale = 1 }) {
   const { tool: t, x, y, color, points = [], text } = s
+  if (Object.hasOwn(utilityLabels, t)) {
+    return <UtilityMarker map={map} floor={s.floor} kind={t} x={x} y={y} index={i} />
+  }
   if (['pen', 'line', 'arrow'].includes(t)) {
     const end = points.at(-1) || [x, y],
       a = (Math.atan2(end[1] - y, end[0] - x) * 180) / Math.PI
@@ -261,12 +349,8 @@ export function Shape({ item: s, i, scale = 1 }) {
     T: '#ffbf54',
     CT: '#51b5ff',
     bomb: '#ff6249',
-    smoke: '#cad3e3',
-    flash: '#fff073',
-    fire: '#ff8041',
-    he: '#8aef9d',
   }[t]
-  const n = { bomb: 'C4', smoke: '烟', flash: '闪', fire: '火', he: '雷' }[t] || text || t
+  const n = t === 'bomb' ? 'C4' : text || t
   return (
     <g
       transform={'translate(' + x + ' ' + y + ') scale(' + scale + ')'}
@@ -287,9 +371,6 @@ export function Shape({ item: s, i, scale = 1 }) {
         </text>
       ) : (
         <>
-          {['smoke', 'flash', 'fire', 'he'].includes(t) && (
-            <circle r={t === 'smoke' ? 52 : 39} fill={c} fillOpacity=".28" stroke={c} strokeDasharray="6 4" />
-          )}
           {t === 'bomb' ? (
             <rect x="-21" y="-16" width="42" height="32" rx="5" fill={c} stroke="#142031" strokeWidth="3" />
           ) : (

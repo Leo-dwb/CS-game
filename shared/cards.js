@@ -77,19 +77,36 @@ export function bill(plan, attack, saved = []) {
 export function shoppingList(plan, attack, saved) {
   return bill(plan, attack, saved).map((item) => item.total)
 }
-export function giveGun(plan, saved, from, to, id) {
+// Replacing a gift returns an unclaimed saved weapon to its owner.
+export function chooseOwnGun(plan, saved, to, id) {
   const loadout = [...loadoutFor(plan)],
     payers = [...payersFor(plan)]
+  const sender = payers[to],
+    gun = loadout[to]
+  payers[to] = to
+  loadout[to] = id
+  if (
+    sender !== to &&
+    saved?.[sender]?.kit === gun &&
+    !loadout[sender] &&
+    !payers.some((p, i) => p === sender && loadout[i] === gun)
+  )
+    loadout[sender] = gun
+  return { ...plan, loadout, payers }
+}
+export function giveGun(plan, saved, from, to, id) {
+  const next = chooseOwnGun(plan, saved, to, 0)
+  const { loadout, payers } = next
   if (
     saved?.[from]?.kit === id &&
     loadout[from] === id &&
     payers[from] === from &&
-    !payers.some((payer, i) => i !== from && i !== to && payer === from && loadout[i] === id)
+    !payers.some((payer, i) => i !== from && payer === from && loadout[i] === id)
   )
     loadout[from] = 0
   loadout[to] = id
   payers[to] = from
-  return { ...plan, loadout, payers }
+  return next
 }
 export function keepEquipment(saved = [], fallback) {
   const loadout = Array.from({ length: 5 }, (_, i) => saved[i]?.kit ?? fallback?.loadout[i] ?? 0)

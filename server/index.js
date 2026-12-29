@@ -4,6 +4,7 @@ import { networkInterfaces } from 'node:os'
 import { resolve } from 'node:path'
 import { accounts, who, canTest } from './db.js'
 import { attach, poolInfo } from './rooms.js'
+import { importDemo } from './demo.js'
 const app = express(),
   http = createServer(app)
 const port = Number(process.env.PORT || 4173),
@@ -37,6 +38,7 @@ app.get('/api/me', (req, res) =>
     pool: poolInfo,
   }),
 )
+app.post('/api/demo', importDemo)
 accounts(app)
 attach(app, http, allow)
 app.use('/api', (err, req, res, next) => {

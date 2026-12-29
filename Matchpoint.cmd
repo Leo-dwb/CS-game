@@ -7,10 +7,12 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-if not exist node_modules\.bin\vite.cmd (
+if not exist node_modules\.bin\vite.cmd goto install
+if exist node_modules\@laihoe\demoparser2\index.js goto build
+:install
   call npm ci --no-audit --no-fund
   if errorlevel 1 goto error
-)
+:build
 call npm run build
 if errorlevel 1 goto error
 echo Starting MATCHPOINT for your PC and private LAN.

@@ -2,7 +2,7 @@ import { arenas } from './arenas.js'
 import lanes from './lanes.json' with { type: 'json' }
 
 // Bump when the wire format for positions, routes or team orders changes.
-export const mapRevision = 'formation-7'
+export const mapRevision = 'support-10'
 
 export const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
 export const maps = arenas.map((map) => {

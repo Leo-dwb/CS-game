@@ -1,83 +1,113 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { presetPlan, timing, tempos } from '../shared/tactics.js'
-import { balancesFor, loadoutFor, grenadeCount, gunName, keepEquipment, bill, giveGun, emptyGear, shoppingList } from '../shared/cards.js'
+import {
+  balancesFor,
+  loadoutFor,
+  grenadeCount,
+  gunName,
+  keepEquipment,
+  bill,
+  giveGun,
+  chooseOwnGun,
+  emptyGear,
+  shoppingList,
+} from '../shared/cards.js'
 import { byMap } from '../shared/maps.js'
 import { gameAction, gameView, newGame, tick } from '../server/game.js'
 
 const lock = (s, k, plan) => gameAction(s, k, { op: 'ready', plan })
 const start = () => newGame({ map: 'Mirage', bot: false })
 
-test('survivors on both teams keep only unspent equipment and pay for additions once',()=>{
-  const s=start()
-  const kit={...emptyGear(),armor:1,flash:2,smoke:1}
-  for(const [team,side] of [['A','T'],['B','C']]){
-    s.teams[team].balances=Array(5).fill(7000)
-    lock(s,team,{...presetPlan(side),auto:false,loadout:[3,9,0,0,0],gear:Array.from({length:5},()=>({...kit}))})
+test('survivors on both teams keep only unspent equipment and pay for additions once', () => {
+  const s = start()
+  const kit = { ...emptyGear(), armor: 1, flash: 2, smoke: 1 }
+  for (const [team, side] of [
+    ['A', 'T'],
+    ['B', 'C'],
+  ]) {
+    s.teams[team].balances = Array(5).fill(7000)
+    lock(s, team, {
+      ...presetPlan(side),
+      auto: false,
+      loadout: [3, 9, 0, 0, 0],
+      gear: Array.from({ length: 5 }, () => ({ ...kit })),
+    })
   }
-  for(const u of s.units){
-    if(u.index===1)u.hp=0
-    else Object.assign(u,{blind:20,hp:50,gear:{...kit,flash:1}})
+  for (const u of s.units) {
+    if (u.index === 1) u.hp = 0
+    else Object.assign(u, { blind: 20, hp: 50, gear: { ...kit, flash: 1 } })
   }
-  s.clock=.05
-  tick(s,.1)
-  assert.equal(s.phase,'review')
-  gameAction(s,'A',{op:'next'})
-  const before={}
-  for(const k of ['A','B']){
-    const t=s.teams[k]
-    before[k]=t.balances.slice()
-    assert.equal(t.saved[1],null)
-    assert.equal(t.plan.loadout[0],3)
-    assert.deepEqual(t.plan.gear[0],{...kit,flash:1})
-    const plan={...t.plan,...keepEquipment(t.saved)}
-    assert.deepEqual(shoppingList(plan,k==='A',t.saved),[0,0,0,0,0])
-    plan.gear[0].armor=2
+  s.clock = 0.05
+  tick(s, 0.1)
+  assert.equal(s.phase, 'review')
+  gameAction(s, 'A', { op: 'next' })
+  const before = {}
+  for (const k of ['A', 'B']) {
+    const t = s.teams[k]
+    before[k] = t.balances.slice()
+    assert.equal(t.saved[1], null)
+    assert.equal(t.plan.loadout[0], 3)
+    assert.deepEqual(t.plan.gear[0], { ...kit, flash: 1 })
+    const plan = { ...t.plan, ...keepEquipment(t.saved) }
+    assert.deepEqual(shoppingList(plan, k === 'A', t.saved), [0, 0, 0, 0, 0])
+    plan.gear[0].armor = 2
     plan.gear[0].flash++
-    assert.equal(t.saved[0].gear.flash,1)
-    assert.equal(bill(plan,k==='A',t.saved)[0].total,550)
-    lock(s,k,plan)
-    assert.deepEqual(gameView(s,k).team.saved[0],{kit:3,gear:{...kit,flash:1}})
+    assert.equal(t.saved[0].gear.flash, 1)
+    assert.equal(bill(plan, k === 'A', t.saved)[0].total, 550)
+    lock(s, k, plan)
+    assert.deepEqual(gameView(s, k).team.saved[0], { kit: 3, gear: { ...kit, flash: 1 } })
   }
-  for(const k of ['A','B']){
-    assert.equal(s.teams[k].balances[0],before[k][0]-550)
-    const [first,second]=s.units.filter(u=>u.team===k)
-    assert.equal(first.hp,100)
-    assert.equal(first.kit,3)
-    assert.deepEqual(first.gear,{...kit,armor:2})
-    assert.equal(second.kit,0)
-    assert.deepEqual(second.gear,emptyGear())
+  for (const k of ['A', 'B']) {
+    assert.equal(s.teams[k].balances[0], before[k][0] - 550)
+    const [first, second] = s.units.filter((u) => u.team === k)
+    assert.equal(first.hp, 100)
+    assert.equal(first.kit, 3)
+    assert.deepEqual(first.gear, { ...kit, armor: 2 })
+    assert.equal(second.kit, 0)
+    assert.deepEqual(second.gear, emptyGear())
   }
 })
 
-test('a saved gun transfers once, a second copy costs the sender, and the receiver keeps it next round',()=>{
-  const s=start(),t=s.teams.A
-  t.saved=[{kit:3,gear:emptyGear()},null,null,null,null]
-  t.balances=[2700,0,0,700,0]
-  const plan={...t.plan,...keepEquipment(t.saved)}
-  const free=giveGun(plan,t.saved,0,1,3)
-  assert.deepEqual(free.loadout,[0,3,0,0,0])
-  assert.deepEqual(shoppingList(free,true,t.saved),[0,0,0,0,0])
-  const paid=giveGun(giveGun(free,t.saved,0,2,3),t.saved,3,4,5)
-  assert.deepEqual(shoppingList(paid,true,t.saved),[2700,0,0,700,0])
-  for(const payers of [null,[],[0,0,0,3,7],[0,0,0,3,1.2],[1,0,0,3,3]])assert.throws(()=>lock(s,'A',{...paid,payers}),/发枪队员无效/)
-  assert.throws(()=>lock(s,'A',{...paid,loadout:[3,3,3,0,5]}),/余额不足/)
-  lock(s,'A',paid)
-  gameAction(s,'A',{op:'cancel'})
-  lock(s,'A',JSON.parse(JSON.stringify(t.plan)))
-  lock(s,'B',s.teams.B.plan)
-  assert.deepEqual(t.balances,[0,0,0,0,0])
-  assert.deepEqual(s.units.slice(0,5).map(u=>u.kit),[0,3,3,0,5])
-  for(const u of s.units.slice(5))u.hp=0
-  tick(s,.1)
-  gameAction(s,'A',{op:'next'})
-  assert.equal(t.plan.payers,undefined)
-  assert.deepEqual(t.plan.loadout,[0,3,3,0,5])
-  assert.deepEqual(shoppingList(t.plan,true,t.saved),[0,0,0,0,0])
-  s.round=s.goal*2-2
-  s.phase='review'
-  gameAction(s,'A',{op:'next'})
-  assert.deepEqual(t.saved,[])
+test('a saved gun transfers once, a second copy costs the sender, and the receiver keeps it next round', () => {
+  const s = start(),
+    t = s.teams.A
+  t.saved = [{ kit: 3, gear: emptyGear() }, null, null, null, null]
+  t.balances = [2700, 0, 0, 700, 0]
+  const plan = { ...t.plan, ...keepEquipment(t.saved) }
+  const free = giveGun(plan, t.saved, 0, 1, 3)
+  assert.deepEqual(free.loadout, [0, 3, 0, 0, 0])
+  assert.deepEqual(shoppingList(free, true, t.saved), [0, 0, 0, 0, 0])
+  const paid = giveGun(giveGun(free, t.saved, 0, 2, 3), t.saved, 3, 4, 5)
+  assert.deepEqual(shoppingList(paid, true, t.saved), [2700, 0, 0, 700, 0])
+  const oneCopy = chooseOwnGun(paid, t.saved, 1, 0)
+  assert.deepEqual(oneCopy.loadout, [0, 0, 3, 0, 5])
+  assert.deepEqual(shoppingList(oneCopy, true, t.saved), [0, 0, 0, 700, 0])
+  const reassigned = giveGun(oneCopy, t.saved, 3, 2, 1)
+  assert.deepEqual(reassigned.loadout, [3, 0, 1, 0, 5])
+  assert.deepEqual(shoppingList(reassigned, true, t.saved), [0, 0, 0, 1000, 0])
+  for (const payers of [null, [], [0, 0, 0, 3, 7], [0, 0, 0, 3, 1.2], [1, 0, 0, 3, 3]])
+    assert.throws(() => lock(s, 'A', { ...paid, payers }), /发枪队员无效/)
+  assert.throws(() => lock(s, 'A', { ...paid, loadout: [3, 3, 3, 0, 5] }), /余额不足/)
+  lock(s, 'A', paid)
+  gameAction(s, 'A', { op: 'cancel' })
+  lock(s, 'A', JSON.parse(JSON.stringify(t.plan)))
+  lock(s, 'B', s.teams.B.plan)
+  assert.deepEqual(t.balances, [0, 0, 0, 0, 0])
+  assert.deepEqual(
+    s.units.slice(0, 5).map((u) => u.kit),
+    [0, 3, 3, 0, 5],
+  )
+  for (const u of s.units.slice(5)) u.hp = 0
+  tick(s, 0.1)
+  gameAction(s, 'A', { op: 'next' })
+  assert.equal(t.plan.payers, undefined)
+  assert.deepEqual(t.plan.loadout, [0, 3, 3, 0, 5])
+  assert.deepEqual(shoppingList(t.plan, true, t.saved), [0, 0, 0, 0, 0])
+  s.round = s.goal * 2 - 2
+  s.phase = 'review'
+  gameAction(s, 'A', { op: 'next' })
+  assert.deepEqual(t.saved, [])
 })
 
 test('Mirage 32 and 23 split mid through connector with either ramp or palace, in preview and in play', () => {

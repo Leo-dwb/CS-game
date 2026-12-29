@@ -235,6 +235,7 @@ test('cooldown, fog, utility and groups, objective outcomes', () => {
   for (let j = 0; j < 300 && !plant.planted; j++) tick(plant, 0.1)
   assert.equal(plant.planted, 'A')
   assert.equal(plant.clock, bombSeconds)
+  assert.ok(plant.units.slice(5).every((u) => u.dest === 'A' && u.intent === '回防'))
   const defuse = structuredClone(plant)
   for (const u of defuse.units) {
     if (u.team === 'A') u.hp = 0
@@ -242,6 +243,8 @@ test('cooldown, fog, utility and groups, objective outcomes', () => {
   }
   for (let j = 0; j < 40; j++) tick(defuse, 0.1)
   assert.equal(defuse.last.reason, '成功拆包')
+  // Hold the defenders away from the bomb to exercise the full countdown.
+  gameAction(plant, 'B', { op: 'order', card: 'hold', group: -1 })
   for (let j = 0; j < bombSeconds * 10 - 1; j++) tick(plant, 0.1)
   assert.equal(plant.phase, 'live')
   tick(plant, 0.1)

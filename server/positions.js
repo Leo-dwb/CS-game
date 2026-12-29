@@ -1,6 +1,7 @@
 import { byMap, dist, lanePosition } from '../shared/maps.js'
 import { terrain, clearLine } from './terrain.js'
 import { columnGap } from '../shared/tracks.js'
+import { blockedBySmoke, burning } from './utility.js'
 
 // Sample only locations connected by a walkable segment to the landmark. Cache
 // static geometry; the final choice depends on the other living players.
@@ -142,7 +143,82 @@ export function leavePosition(s, u) {
   }
   u.post = null
 }
-export function takePosition(s, u, step) {
+// At a settled post, peek from another piece of cover, take over an
+// uncovered angle or break sight after contact. Never use a hidden enemy.
+function adjustPost(s, u, enemy) {
+  const p = u.post,
+    map = byMap[s.map],
+    grid = terrain(map.slug, u.f)
+  if (u.blind > 0 || u.id === s.bomb.carrier || (s.planted === p.key && p.objective && u.team !== s.attack))
+    return
+  const danger = burning(s, u)
+  u.checkAt ??= s.time + 1.5 + u.index * 0.42
+  if (!danger && s.time < u.checkAt && (!enemy || s.time < (u.evadeAt ?? 0))) return
+  u.checkAt = s.time + 2.6 + (u.index % 3) * 0.65
+  u.evadeAt = s.time + 1.3
+  const mates = s.units.filter((v) => v !== u && v.team === u.team && v.hp && v.f === u.f)
+  const watched = new Set(mates.map((v) => v.post?.watch))
+  const { candidates, entrances } = options(map, u.at)
+  const focus = entrances.find((a) => a.key === p.watch)
+  const smoked = focus && blockedBySmoke(s, u, focus)
+  const escape = enemy && (u.hp <= 55 || u.nextShot > 0.4)
+  let best = -Infinity,
+    next
+  for (const q of candidates) {
+    if (p.objective && u.team !== s.attack && q.r > 33) continue
+    const walk = dist(q, u)
+    if (q.via.length || walk < 23 || walk > (danger ? 100 : 68) || burning(s, q) || !clearLine(grid, u, q))
+      continue
+    const spacing = Math.min(75, ...mates.flatMap((v) => [dist(v, q), dist(v.post ?? v, q)]))
+    if (spacing < 36) continue
+    const open = q.angles.filter((a) => !blockedBySmoke(s, q, a))
+    const watch =
+      open.find((a) => !watched.has(a.key) && a.key !== p.watch) ??
+      open.find((a) => a.key === p.watch) ??
+      open[0]
+    const visible = enemy && clearLine(grid, q, enemy) && !blockedBySmoke(s, q, enemy)
+    const score =
+      (q.cover ? 20 : 0) +
+      spacing * 0.42 -
+      Math.abs(walk - 44) * 0.48 +
+      (watch ? 18 : 0) +
+      (watch && !watched.has(watch.key) ? 16 : 0) +
+      (watch && watch.key !== p.watch ? 9 : 0) +
+      (enemy && (escape ? !visible : visible) ? 65 : 0) -
+      (u.previousPost && dist(q, u.previousPost) < 18 ? 34 : 0)
+    if (score > best) {
+      best = score
+      next = {
+        key: u.at,
+        x: q.x,
+        y: q.y,
+        f: u.f,
+        watch: watch?.key,
+        objective: p.objective,
+        angle: watch ? Math.atan2(watch.y - q.y, watch.x - q.x) : p.angle,
+        via: [...p.via, { x: u.x, y: u.y }],
+        walked: p.via.length + 1,
+        adjusting: true,
+      }
+    }
+  }
+  if (!next) return
+  u.previousPost = { x: u.x, y: u.y }
+  u.post = next
+  u.intent = danger
+    ? '避火'
+    : enemy
+      ? escape
+        ? '找掩体'
+        : '拉枪线'
+      : smoked
+        ? '绕烟'
+        : next.watch !== p.watch
+          ? '补位'
+          : '换位'
+}
+
+export function takePosition(s, u, step, enemy) {
   const key = u.at
   if (u.dest !== key || (s.bomb.drop && u.id === s.bomb.retriever)) return
   const site = key === 'A' || key === 'B'
@@ -156,13 +232,26 @@ export function takePosition(s, u, step) {
     leavePosition(s, u)
     const p = choosePost(s, u, near)
     u.post = { ...p, objective: near }
+    u.intent = '选位'
+    u.checkAt = null
   }
   if (u.joining) return
   if (u.post.walked < u.post.via.length) {
     if (walkTo(u, u.post.via[u.post.walked], step)) u.post.walked++
     return
   }
-  if (walkTo(u, u.post, step)) u.angle = u.post.angle
+  if (walkTo(u, u.post, step)) {
+    if (u.post.adjusting) {
+      // This destination is directly connected to the anchor. During
+      // transit the previous post was a safe return path for new orders.
+      u.post.via = []
+      u.post.walked = 0
+      delete u.post.adjusting
+    }
+    u.angle = u.post.angle
+    u.intent = null
+    adjustPost(s, u, enemy)
+  }
 }
 
 // Keep a column behind a teammate on the same stretch of corridor. This is
@@ -170,7 +259,15 @@ export function takePosition(s, u, step) {
 export function spaceStep(s, u, step) {
   const key = u.path[0]
   for (const v of s.units) {
-    if (v === u || v.team !== u.team || v.hp <= 0 || v.joining || v.delay > 0) continue
+    if (
+      v === u ||
+      v.team !== u.team ||
+      v.hp <= 0 ||
+      v.joining ||
+      v.delay > 0 ||
+      (v.aid && dist(u, v) > columnGap + 12)
+    )
+      continue
     if ((v.dest !== u.dest || v.path[1] !== u.path[1]) && (v.stage?.remaining === 0 || v.mode === 'hold'))
       continue
     // The front player may already be on the next leg. Retain the gap

@@ -12,6 +12,7 @@ import {
   Layers,
   Hash,
   Menu,
+  Film,
   X,
 } from 'lucide-react'
 import '@fontsource/barlow/latin-600.css'
@@ -44,6 +45,7 @@ import { BPSetup, LocalBP, BPRoom, BPImage } from './bp.jsx'
 import { BoardSetup, Board } from './board.jsx'
 import { GuessSetup, Quiz } from './quiz.jsx'
 import { GameSetup, Game } from './play.jsx'
+import { Demo } from './demo.jsx'
 import './styles.css'
 
 const dateString = (ts) =>
@@ -73,26 +75,32 @@ function Home() {
             </span>
           </h1>
         </div>
-        <form
-          className="join glass"
-          onSubmit={(e) => {
-            e.preventDefault()
-            join(code)
-          }}
-        >
-          <Hash size={18} />
-          <input
-            aria-label="输入房间码"
-            placeholder="输入房间码"
-            autoComplete="off"
-            value={code}
-            maxLength={10}
-            onChange={(e) => setCode(e.target.value.trim().toUpperCase())}
-          />
-          <button>
-            加入房间 <ArrowRight size={17} />
-          </button>
-        </form>
+        <div className="lobby-tools">
+          <a className="demo-link glass" href="#demo">
+            <Film size={18} />
+            Demo 复盘
+          </a>
+          <form
+            className="join glass"
+            onSubmit={(e) => {
+              e.preventDefault()
+              join(code)
+            }}
+          >
+            <Hash size={18} />
+            <input
+              aria-label="输入房间码"
+              placeholder="输入房间码"
+              autoComplete="off"
+              value={code}
+              maxLength={10}
+              onChange={(e) => setCode(e.target.value.trim().toUpperCase())}
+            />
+            <button>
+              加入房间 <ArrowRight size={17} />
+            </button>
+          </form>
+        </div>
       </div>
       <div className="feature-grid">
         {Object.entries(modes).map(([type, m], i) => (
@@ -190,7 +198,7 @@ function Header({ active }) {
   useEffect(() => toggle(false), [active])
   const nav = (
     <>
-      {Object.entries({ home: { title: '大厅' }, ...modes }).map(([t, m]) => (
+      {Object.entries({ home: { title: '大厅' }, ...modes, demo: { title: 'Demo 复盘' } }).map(([t, m]) => (
         <a key={t} className={active === t ? 'active' : ''} href={'#' + t} onClick={() => toggle(false)}>
           {m.title}
         </a>
@@ -299,7 +307,7 @@ function Account() {
       ) : (
         <form className="stack" onSubmit={submit}>
           <p className="note">
-            用验证码登录，同步战术图、BP 结果、猜选手和自走棋记录。游客也可以使用全部四项功能。
+            用验证码登录，同步战术图、BP 结果、猜选手和自走棋记录。游客可使用全部功能。Demo 仅在本机处理。
           </p>
           {!sent && !me.smtp && (
             <p className="hint">
@@ -606,7 +614,8 @@ function App() {
   const [page, arg, invite] = route.split('/')
   const active = page === 'r' ? roomType : page === 'local' ? 'bp' : page
   useEffect(() => {
-    document.title = (modes[active]?.title || '竞技大厅') + ' · 赛点 MATCHPOINT'
+    document.title =
+      (active === 'demo' ? 'Demo 复盘' : modes[active]?.title || '竞技大厅') + ' · 赛点 MATCHPOINT'
   }, [active])
   const Component =
     {
@@ -617,6 +626,7 @@ function App() {
       board: BoardSetup,
       guess: GuessSetup,
       game: GameSetup,
+      demo: Demo,
     }[page] || Home
   return (
     <AppCtx.Provider

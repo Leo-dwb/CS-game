@@ -1,4 +1,7 @@
 import { terrain, clearLine } from './terrain.js'
+import { stepPeek, cancelPeek } from './peek.js'
+import { exchange, loss, dispatch, advanceAid, cancelAid, chooseThreat } from './assist.js'
+import { coordinateEntry, splitSite, approach } from './entry.js'
 import { byMap, dist, path, pool, lanePosition } from '../shared/maps.js'
 import {
   choices,
@@ -123,7 +126,11 @@ export function restoreGame(s) {
   notify(s, '已按新版地图恢复对局')
 }
 function setRoute(s, u, dest) {
+  cancelAid(u)
+  cancelPeek(u)
   u.stage = null
+  u.intent = null
+  u.checkAt = null
   if (u.post && dest === u.at) {
     u.mode = 'normal'
     return
@@ -164,6 +171,7 @@ function start(s) {
   s.units = []
   s.fx = []
   s.log = []
+  s.calls = []
   s.bomb = { carrier: null, drop: null, progress: 0, defuse: 0 }
   for (const id of ids) {
     const team = s.teams[id],
@@ -179,6 +187,10 @@ function start(s) {
     )
     team.cd = 0
     team.executions = {}
+    team.supported = {}
+    team.nextCheck = 0
+    const site = spawn === 'T' && splitSite(plan, tactic.routes)
+    team.sync = site ? { site } : null
     plan.groups.forEach((group, i) => {
       const pos = at(s, spawn)
       const u = {
@@ -206,6 +218,17 @@ function start(s) {
       const { lane, stop } = formation(plan, tactic, i)
       u.lane = lane
       u.stage = tactic.release ? { remaining: stop, release: tactic.release } : null
+      if (team.sync) {
+        const gate = approach(byMap[s.map], u)
+        u.entryOffset = gate.offset
+        if (u.stage) {
+          const ahead = s.units.findLast((v) => v.team === id && v.group === group)
+          u.stage.remaining = Math.max(
+            20,
+            Math.min(stop, gate.stop, ahead ? ahead.stage.remaining - columnGap - 3 : Infinity),
+          )
+        }
+      }
       spreadSpawn(s, u)
       // Keep the assigned marching order even when later spawn positions
       // are physically closer to the corridor entrance.
@@ -246,7 +269,13 @@ function applyCard(s, k, card, group, grenade) {
     check(deploy(s, tosser, kind, samePlane(tosser, point) ? point : tosser), '无法投掷')
     notify(s, k + ' 队 · ' + tosser.id + ' 投掷' + grenadeName(kind, k === s.attack))
   } else {
+    if (card !== 'quiet') t.sync = null
     for (const u of recipients) {
+      cancelAid(u)
+      cancelPeek(u)
+      u.peekAfter = s.time + 0.5
+      u.manualUntil = s.time + 5
+      u.intent = null
       if (['A', 'B', 'M'].includes(card)) {
         if (u.dest === card && u.path.length) {
           u.stage = null
@@ -392,10 +421,10 @@ function finish(s, team, reason) {
   }
   notify(s, team + ' 队取胜 · ' + reason)
 }
-function move(s, u, dt) {
+function move(s, u, dt, enemy) {
   if (u.delay > 0 || u.mode === 'hold') return
   const map = byMap[s.map]
-  let step = dt * pace(u)
+  let step = dt * pace(u) * (enemy ? 1 : (u.syncPace ?? 1))
   if (u.returnPoint) {
     const target = s.bomb.retriever === u.id && s.bomb.spot
     if (walkTo(u, target || u.returnPoint, step) && !target) delete u.returnPoint
@@ -408,7 +437,7 @@ function move(s, u, dt) {
     return
   }
   if (!u.path.length) {
-    takePosition(s, u, dt * u.speed)
+    takePosition(s, u, dt * u.speed, enemy)
     return
   }
   while (u.path.length) {
@@ -449,9 +478,42 @@ function ai(s) {
   if (!team.length) return
   if (visible.length && team.some((u) => grenadeCount(u.gear)) && Math.random() < 0.6)
     applyCard(s, 'B', 'burst', -1)
-  else if (s.attack === 'A' && s.planted) applyCard(s, 'B', 'back', -1)
-  else if (s.attack === 'A' && visible.length)
-    applyCard(s, 'B', dist(visible[0], at(s, 'A')) < dist(visible[0], at(s, 'B')) ? 'A' : 'B', -1)
+}
+
+// Respond to confirmed contact, leaving an anchor on the other site.
+// The plant is public information. Hold and recent explicit orders win.
+function support(s, def) {
+  const team = s.teams[def],
+    allies = living(s, def)
+  const free = (u) => u.mode !== 'hold' && !(u.manualUntil > s.time) && !u.blind
+  if (s.planted) {
+    for (const u of allies)
+      if (free(u) && (u.dest !== s.planted || u.stage)) {
+        setRoute(s, u, s.planted)
+        u.intent = '回防'
+      }
+    return
+  }
+  if (team.nextCheck > s.time) return
+  team.nextCheck = s.time + 0.45
+  const seen = living(s, s.attack).filter((u) => canSee(s, def, u))
+  if (seen.length < 2) return
+  const sent = (team.supported ??= {})
+  for (const site of ['A', 'B']) {
+    const point = at(s, site)
+    if (sent[site] || seen.filter((e) => e.f === point.f && dist(point, e) < 210).length < 2) continue
+    const help = allies
+      .filter(
+        (u) =>
+          u.dest !== site && free(u) && (u.dest === 'M' || allies.some((v) => v !== u && v.dest === u.dest)),
+      )
+      .sort((a, b) => dist(a, point) - dist(b, point))[0]
+    if (!help) continue
+    setRoute(s, help, site)
+    help.intent = '支援'
+    sent[site] = true
+    notify(s, def + ' 队 · ' + help.id + ' 支援 ' + site + ' 区')
+  }
 }
 // Drop at the carrier's actual coordinate. A teammate already following the
 // carrier can collect the bomb without being sent back to the last landmark.
@@ -504,8 +566,12 @@ export function tick(s, dt) {
   s.clock = Math.max(0, s.clock - dt)
   s.fx = s.fx.filter((x) => (x.life -= dt) > 0)
   for (const team of Object.values(s.teams)) team.cd = Math.max(0, team.cd - dt)
-  const waiting = autoUtility(s, notify)
   ai(s)
+  support(s, def)
+  coordinateEntry(s, notify)
+  const waiting = autoUtility(s, notify)
+  for (const u of s.units) if (u.waiting) waiting.add(u)
+  dispatch(s, sight, notify)
   const hits = utilityHits(s, dt)
   for (const u of s.units) {
     if (u.hp <= 0) continue
@@ -516,14 +582,26 @@ export function tick(s, dt) {
     u.delay -= dt
     u.blind = Math.max(0, u.blind - dt)
     u.nextShot -= dt
-    const target = living(s, swap(u.team))
-      .filter((e) => sight(s, u, e))
-      .sort((a, b) => dist(a, u) - dist(b, u))[0]
-    if (target && !u.blind && u.delay <= 0) {
+    const { target, call } =
+      !u.blind && u.delay <= 0
+        ? chooseThreat(
+            s,
+            u,
+            living(s, swap(u.team)).filter((e) => sight(s, u, e)),
+          )
+        : {}
+    if (call) {
+      u.covering = call.down ? '补枪' : '集火'
+      u.coverUntil = s.time + 0.4
+    } else if (u.coverUntil <= s.time) delete u.covering
+    let fired = false
+    if (target) {
       if (u.nextShot <= 0) {
+        fired = true
+        exchange(s, u, target, !target.blind && sight(s, target, u))
         const kit = kits[u.kit]
         const hit = Math.random() < (u.mode === 'hold' ? 0.81 : u.mode === 'rush' ? 0.4 : 0.64)
-        if (hit) hits.push([u, target, kit.damage])
+        if (hit) hits.push([u, target, kit.damage, undefined, call?.down])
         s.fx.push({
           kind: 'fire',
           team: u.team,
@@ -536,16 +614,27 @@ export function tick(s, dt) {
         })
         u.nextShot = kit.delay
       }
-      if ((u.mode === 'rush' || !u.path.length) && !waiting.has(u)) move(s, u, dt * 0.5)
+    }
+    if (stepPeek(s, u, target, fired, dt, waiting.has(u))) continue
+    if (advanceAid(s, u, target, dt)) continue
+    if (target) {
+      // Move between bursts. A defender with a visible target can still
+      // reach cover, while an explicit hold keeps the exact position.
+      if (!waiting.has(u) && (u.mode === 'rush' || !u.path.length || u.nextShot > 0.18)) {
+        move(s, u, dt * (u.mode === 'rush' ? 0.65 : 0.48), target)
+      }
       u.angle = Math.atan2(target.y - u.y, target.x - u.x)
     } else if (!waiting.has(u)) move(s, u, dt)
   }
-  for (const [u, e, damage, kind] of hits) {
+  for (const [u, e, damage, kind, trade] of hits) {
     if (!e.hp) continue
     const reduction = kind === 'flame' ? 0 : armorOptions[e.gear.armor].protection
     e.hp = Math.max(0, e.hp - Math.round(damage * (1 - reduction)))
     if (!e.hp) {
-      notify(s, u.id + '  击倒  ' + e.id)
+      delete e.peek
+      delete e.aid
+      if (!kind) loss(s, e, u)
+      notify(s, u.id + (trade ? '  补枪击倒  ' : '  击倒  ') + e.id)
       if (s.bomb.carrier === e.id) {
         s.bomb.carrier = null
         const next = e.path[0]
@@ -570,7 +659,7 @@ export function tick(s, dt) {
       b.carrier = null
       s.clock = bombSeconds
       notify(s, '已在 ' + site + ' 区安放 · ' + bombSeconds + ' 秒')
-      if (s.bot && def === 'B') for (const u of living(s, def)) setRoute(s, u, site)
+      support(s, def)
     } else if (s.clock <= 0) finish(s, def, '时间耗尽')
   } else {
     const p = at(s, s.planted)
@@ -584,7 +673,14 @@ export function gameView(s, k) {
   const visible = (u) => u.team === k || s.phase !== 'live' || (u.hp > 0 && canSee(s, k, u))
   const units = s.units.filter(visible).map((u) => {
     const { id, team, index, x, y, f, hp, blind } = u
-    return team === k ? u : { id, team, index, x, y, f, hp, blind }
+    if (team !== k) return { id, team, index, x, y, f, hp, blind }
+    if (!u.peek && !u.aid) return u
+    const { peek, aid, ...own } = u
+    return {
+      ...own,
+      peeking: peek?.phase === 'peek' || peek?.phase === 'aim',
+      helping: aid ? (aid.back ? '归位' : '支援') : undefined,
+    }
   })
   const { map, goal, bot, round, phase, history, score, attack, last, winner, clock, planted } = s
   return {

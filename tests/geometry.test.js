@@ -35,6 +35,35 @@ const distanceToLane = (p, pts) =>
     }),
   )
 for (const map of maps) {
+  test(
+    map.id + ' teammates follow distinct lines even at equal travel, and turning retraces each line',
+    () => {
+      for (const side of ['T', 'C'])
+        for (const play of choices(side)) {
+          const plan = presetPlan(side, play.id)
+          const s = side === 'T' ? match(map.id, plan) : match(map.id, presetPlan('T'), plan)
+          const units = s.units.filter((u) => u.at === side)
+          for (const u of units)
+            for (const v of units) {
+              if (v.index <= u.index || v.group !== u.group) continue
+              let from = side,
+                spread = 0
+              for (const to of u.path) {
+                const length = map.costs[from + to]
+                if (map.points[from].f === map.points[to].f)
+                  for (let d = 10; d < length; d += 10) {
+                    const p = trackPosition(map, from, to, u.lane, d)
+                    const q = trackPosition(map, from, to, v.lane, d)
+                    assert.ok(dist(p, trackPosition(map, to, from, -u.lane, length - d)) < 1e-6)
+                    spread = Math.max(spread, dist(p, q))
+                  }
+                from = to
+              }
+              assert.ok(spread >= 4, play.id + ' identical walking lines ' + u.id + ' ' + v.id)
+            }
+        }
+    },
+  )
   test(map.id + ' lanes stay on navigable ground and meet their anchors', () => {
     for (const [a, b] of map.edges) {
       for (const lane of [-2, -1, 1, 2]) {
@@ -77,12 +106,15 @@ for (const map of maps) {
         assert.equal(s.units.filter((u) => u.team === 'A' && u.group === 0).length, choice.n)
         const observed = s.units.map(() => [])
         const waits = new Set()
+        const entered = []
         while (
           s.phase === 'live' &&
           s.units.some((u) => u.path.length || !u.post || dist(u, u.post) > 0.01)
         ) {
           tick(s, 0.1)
           for (const [i, u] of s.units.entries()) {
+            const site = map.points[u.dest]
+            if (u.team === 'A' && u.f === site.f && dist(u, site) <= 46) entered[u.group] ??= s.time
             if (u.stage?.remaining === 0) waits.add(i)
             const trace = observed[i]
             if ((trace.at(-1) ?? (i < 5 ? 'T' : 'C')) !== u.at) trace.push(u.at)
@@ -96,6 +128,11 @@ for (const map of maps) {
           }
         }
         assert.equal(waits.size, tempo === 'rush' ? 0 : 10)
+        if (choice.n !== 5)
+          assert.ok(
+            Math.abs(entered[0] - entered[1]) <= 0.201,
+            map.id + ' ' + choice.id + ' ' + tempo + ' entry times ' + entered,
+          )
         checkSpacing(s)
         for (const [i, u] of s.units.entries()) {
           assert.deepEqual(observed[i], plans[u.team].routes[u.group])
@@ -114,6 +151,54 @@ for (const map of maps) {
       }
   })
 }
+
+test('entry waits for the actual second group, holds utility and lets a manual rush override', () => {
+  const s = match('Mirage', presetPlan('T', '32B', 'rush'))
+  for (const u of s.units.slice(0, 5)) {
+    u.blind = 0
+    u.gear = { ...emptyGear(), flash: 1, smoke: 1 }
+    if (u.group === 1) u.delay += 1.7
+  }
+  gameAction(s, 'B', { op: 'order', card: 'hold', group: -1 })
+  for (let i = 0; i < 200 && !s.units[0].waiting; i++) tick(s, 0.1)
+  assert.ok(s.units[0].waiting)
+  assert.deepEqual(s.teams.A.executions, {})
+  const command = structuredClone(s)
+  gameAction(command, 'A', { op: 'order', card: 'rush', group: 0 })
+  tick(command, 0.1)
+  assert.equal(command.teams.A.sync, null)
+  assert.ok(!command.units[0].waiting)
+  assert.ok(dist(command.units[0], s.units[0]) > 0)
+  for (let i = 0; i < 80 && s.teams.A.sync; i++) tick(s, 0.1)
+  assert.ok(s.log.some((line) => line.includes('两路就位')))
+  assert.ok(s.teams.A.executions.B.smoke)
+  for (let i = 0; i < 10; i++) tick(s, 0.1)
+  assert.ok(s.teams.A.executions.B.flash)
+})
+
+test('guards change angles on walkable ground, hold overrides autonomous positioning', () => {
+  for (const map of maps) {
+    const s = match(map.id, presetPlan('T', '32B'), presetPlan('C', 'ct3AB', 'rush'))
+    gameAction(s, 'A', { op: 'order', card: 'hold', group: -1 })
+    const guards = s.units.slice(5)
+    for (let i = 0; i < 260 && guards.some((u) => !u.post || dist(u, u.post) > 0.01); i++) tick(s, 0.1)
+    for (const u of guards) u.blind = 0
+    const old = structuredClone(guards)
+    gameAction(s, 'B', { op: 'order', card: 'hold', group: 1 })
+    const moved = new Set()
+    for (let i = 0; i < 75; i++) {
+      const last = structuredClone(guards)
+      tick(s, 0.1)
+      for (const u of guards) {
+        assert.ok(dist(u, last[u.index]) <= 6.81)
+        if (u.group === 1) assert.equal(dist(u, old[u.index]), 0)
+        else if (dist(u, old[u.index]) > 19) moved.add(u.id)
+        if (u.post.adjusting) assert.ok(clearLine(terrain(map.slug, u.f), u.post.via.at(-1), u.post))
+      }
+    }
+    assert.ok(moved.size >= 1, map.id + ' defenders did not adjust')
+  }
+})
 
 test('preset roles are validated and assignments cannot be overridden by a client', () => {
   const s = newGame({ map: 'Mirage', bot: false })

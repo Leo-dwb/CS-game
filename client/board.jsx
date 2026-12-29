@@ -67,8 +67,9 @@ const tools = [
   ['bomb', 'C4', Bomb],
   ['smoke', '烟雾', Cloud],
   ['flash', '闪光', Sun],
-  ['fire', '燃烧', Flame],
   ['he', '手雷', Bomb],
+  ['fire', 'T 火', Flame],
+  ['incendiary', 'CT 火', Flame],
   ['eraser', '擦除', Eraser],
   ['hand', '平移', Hand],
 ]
@@ -333,6 +334,7 @@ export function Board({ room, send }) {
               {tools.map(([k, name, I]) => (
                 <button
                   key={k}
+                  title={k === 'fire' ? 'T 燃烧瓶' : k === 'incendiary' ? 'CT 燃烧弹' : undefined}
                   className={
                     (tool === k ? 'selected ' : '') + (k === 'CT' ? 'side-A' : k === 'T' ? 'side-B' : '')
                   }
@@ -419,7 +421,9 @@ export function Board({ room, send }) {
             onLostPointerCapture={end}
           >
             <Plane map={doc.map} floor={doc.floor} surface={photo ? 'enhanced' : 'vector'} labels={labels} />
-            {doc.items.map((s, i) => s.floor === doc.floor && <Shape key={i} item={s} i={i} scale={scale} />)}
+            {doc.items.map(
+              (s, i) => s.floor === doc.floor && <Shape key={i} item={s} i={i} map={map} scale={scale} />,
+            )}
           </svg>
           <p className="note board-note">
             {!host

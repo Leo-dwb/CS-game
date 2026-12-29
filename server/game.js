@@ -1,7 +1,7 @@
-import { terrain, clearLine } from './terrain.js'
+import { terrain, clearLine,openSegment,walkableLine } from './terrain.js'
 import { stepPeek, cancelPeek } from './peek.js'
-import { exchange, loss, dispatch, advanceAid, cancelAid, chooseThreat } from './assist.js'
-import { coordinateEntry, splitSite, approach } from './entry.js'
+import { exchange, loss, dispatch, advanceAid, cancelAid, chooseThreat, rejoin } from './assist.js'
+import { coordinateEntry, splitSite, approach, watchApproach } from './entry.js'
 import { byMap, dist, path, pool, lanePosition } from '../shared/maps.js'
 import {
   choices,
@@ -9,6 +9,7 @@ import {
   presetPlan,
   tempos,
   timing,
+  routeLength,
   walkSpeed,
   speedFor,
   mirageMidSplit,
@@ -35,7 +36,7 @@ import {
   bombSeconds,
 } from '../shared/cards.js'
 import { autoUtility, blockedBySmoke, deploy, utilityHits } from './utility.js'
-import { spaceStep, spreadSpawn, takePosition, walkTo, leavePosition } from './positions.js'
+import { spaceStep, spreadSpawn, takePosition, walkTo, leavePosition, connectExit, passGuard } from './positions.js'
 import { columnGap, formation, track, trackPosition } from '../shared/tracks.js'
 
 const ids = ['A', 'B']
@@ -162,6 +163,7 @@ function setRoute(s, u, dest) {
   }
   u.dest = dest
   u.mode = 'normal'
+  connectExit(s,u)
 }
 function start(s) {
   s.phase = 'live'
@@ -180,7 +182,10 @@ function start(s) {
     const purchases = loadoutFor(plan)
     const gear = gearFor(plan)
     const costs = shoppingList(plan, spawn === 'T', team.saved)
-    const tactic = timing(byMap[s.map], spawn, plan)
+    // Mirror the lateral formation as a unit. The group still takes the
+    // selected entrance and every member keeps a distinct lane all round.
+    const flank = Math.random() < 0.5 ? -1 : 1
+    const tactic = timing(byMap[s.map], spawn, plan, flank)
     setBalances(
       team,
       balancesFor(team).map((cash, i) => cash - costs[i]),
@@ -191,6 +196,7 @@ function start(s) {
     team.nextCheck = 0
     const site = spawn === 'T' && splitSite(plan, tactic.routes)
     team.sync = site ? { site } : null
+    const roster = []
     plan.groups.forEach((group, i) => {
       const pos = at(s, spawn)
       const u = {
@@ -216,28 +222,40 @@ function start(s) {
       u.path = [...tactic.routes[group]]
       u.mode = tactic.mode
       const { lane, stop } = formation(plan, tactic, i)
-      u.lane = lane
+      u.lane = lane * flank
+      u.style = Math.random()
       u.stage = tactic.release ? { remaining: stop, release: tactic.release } : null
       if (team.sync) {
         const gate = approach(byMap[s.map], u)
         u.entryOffset = gate.offset
         if (u.stage) {
-          const ahead = s.units.findLast((v) => v.team === id && v.group === group)
+          const ahead = roster.findLast((v) => v.group === group)
           u.stage.remaining = Math.max(
             20,
             Math.min(stop, gate.stop, ahead ? ahead.stage.remaining - columnGap - 3 : Infinity),
           )
         }
       }
-      spreadSpawn(s, u)
-      // Keep the assigned marching order even when later spawn positions
-      // are physically closer to the corridor entrance.
-      if (i) {
-        const spacing = columnGap / pace(u)
-        u.delay = Math.max(0, 0.68 + i * spacing - dist(pos, u) / walkSpeed)
-      }
-      s.units.push(u)
+      roster.push(u)
     })
+    // Resolve spawn positions in departure order while keeping the
+    // roster in player-number order for simulation, purchases and UI.
+    const queue = [...roster]
+    if(site){
+      const lengths=tactic.routes.map(route=>routeLength(byMap[s.map],spawn,route))
+      const shared=tactic.routes[0][0]===tactic.routes[1][0]
+      const rank=u=>roster.filter(a=>a.group===u.group&&a.index<u.index).length
+      const longFirst=(a,b)=>lengths[b.group]-lengths[a.group]
+      // A single door favors the longer trip. Two exits put each
+      // group's lead first, then alternate the support players.
+      queue.sort(shared ? longFirst : (a,b)=>rank(a)-rank(b)||(rank(a)===0?a.index-b.index:longFirst(a,b)))
+    }
+    const deployment={map:s.map,units:[]}
+    for(const u of queue){
+      spreadSpawn(deployment,u)
+      deployment.units.push(u)
+    }
+    s.units.push(...roster)
   }
   s.bomb.carrier = s.attack + '1'
   s.aiNext = 3
@@ -426,12 +444,24 @@ function move(s, u, dt, enemy) {
   const map = byMap[s.map]
   let step = dt * pace(u) * (enemy ? 1 : (u.syncPace ?? 1))
   if (u.returnPoint) {
-    const target = s.bomb.retriever === u.id && s.bomb.spot
-    if (walkTo(u, target || u.returnPoint, step) && !target) delete u.returnPoint
+    // The first carrier can fall again while a previous pickup is
+    // unwinding. A second drop is not on the validated return segment.
+    const spot=s.bomb.spot
+    const target = s.bomb.retriever === u.id && spot &&
+      spot.x===u.returnPoint.target?.x && spot.y===u.returnPoint.target?.y && spot.f===u.f && spot
+    if (!target && rejoin(s,u,step)) delete u.returnPoint
+    else if (walkTo(u, target || u.returnPoint, step) && !target) delete u.returnPoint
     return
   }
   if (u.joining) {
-    if (u.backtrack?.length) {
+    if(u.exit) {
+      if(walkTo(u,u.exit,dt*u.speed)){
+        u.travel=u.exit.travel
+        u.joining=false
+        delete u.exit
+        delete u.backtrack
+      }
+    } else if (u.backtrack?.length) {
       if (walkTo(u, u.backtrack[0], dt * u.speed)) u.backtrack.shift()
     } else if (walkTo(u, map.points[u.at], dt * u.speed)) u.joining = false
     return
@@ -440,15 +470,26 @@ function move(s, u, dt, enemy) {
     takePosition(s, u, dt * u.speed, enemy)
     return
   }
+  if(passGuard(s,u,step))return
+  const previous={x:u.x,y:u.y,f:u.f}
   while (u.path.length) {
     const edge = u.at + u.path[0]
-    const { ratio } = track(map, u.at, u.path[0], u.lane)
-    const amount = Math.min(
+    const { ratio, stops } = track(map, u.at, u.path[0], u.lane)
+    let amount = Math.min(
       spaceStep(s, u, step / ratio),
       map.costs[edge] - u.travel,
       u.stage?.remaining ?? Infinity,
     )
     if (amount <= 0) return
+    let pos=trackPosition(map,u.at,u.path[0],u.lane,u.travel+amount)
+    // A frame may span a sharp corner or even a junction. Stop at the
+    // bend if the straight interpolation between frames would cross a wall.
+    if(previous.f===u.f&&!walkableLine(terrain(map.slug,u.f),previous,pos)){
+      if(u.travel===0&&dist(previous,u)>0)return
+      const bend=stops[trackPosition(map,u.at,u.path[0],u.lane,u.travel).i]
+      amount=Math.min(amount,bend-u.travel)
+      pos=trackPosition(map,u.at,u.path[0],u.lane,u.travel+amount)
+    }
     if (u.stage) u.stage.remaining -= amount
     u.travel += amount
     step -= amount * ratio
@@ -462,10 +503,24 @@ function move(s, u, dt, enemy) {
       u.f = p.f
       continue
     }
-    const pos = trackPosition(map, u.at, u.path[0], u.lane, u.travel)
-    if (dist(u, pos) > 0.01) u.angle = Math.atan2(pos.y - u.y, pos.x - u.x)
+    const goal=map.points[u.path[0]]
+    if (dist(u, pos) > 0.01) {
+      // Look through a gentle turn without aiming through a solid corner.
+      const look=trackPosition(map,u.at,u.path[0],u.lane,u.travel+24/ratio)
+      const focus=walkableLine(terrain(map.slug,u.f),u,look)?look:pos
+      u.angle = Math.atan2(focus.y - u.y, focus.x - u.x)
+    }
     u.x = pos.x
     u.y = pos.y
+    // Fan out as soon as the last landmark is reached. Only cut the
+    // final bend if the path back to the landmark is itself clear.
+    if (u.path.length===1 && !u.stage && u.dest===u.path[0] && u.id!==s.bomb.retriever &&
+        u.f===goal.f && dist(u,goal)<=45.9 && openSegment(terrain(map.slug,u.f),u,goal)){
+      u.entry=u.at
+      u.at=u.path.shift()
+      u.travel=0
+      takePosition(s,u,0,enemy)
+    }
     return
   }
   u.travel = 0
@@ -538,17 +593,30 @@ function recoverBomb(s) {
   }
   // A follower on a parallel track steps out to the dropped C4 and
   // returns to the same point before continuing along their own route.
-  if (assigned && assigned.mode !== 'hold') {
+  if (assigned?.mode === 'hold') {
+    delete assigned.resume
+    b.retriever = null
+    return
+  }
+  if (assigned) {
     if (assigned.returnPoint) return
-    if (near(assigned) < 90 && clearLine(terrain(byMap[s.map].slug, assigned.f), assigned, spot)) {
-      assigned.returnPoint = { x: assigned.x, y: assigned.y }
+    // Finish an existing side trip first. Remembering a recovery origin
+    // in the middle of a peek would later snap the player back off their lane.
+    if (assigned.aid || assigned.peek) {
+      cancelAid(assigned)
+      cancelPeek(assigned)
+      return
+    }
+    if (near(assigned) < 90 && openSegment(terrain(byMap[s.map].slug, assigned.f), assigned, spot)) {
+      assigned.returnPoint = { x: assigned.x, y: assigned.y, target:{x:spot.x,y:spot.y} }
       return
     }
     if (assigned.path.length) return
   }
   const follows = (u) =>
     spot.next && u.at === b.drop && u.path[0] === spot.next && u.travel <= spot.travel && u.mode !== 'hold'
-  const nearest = assigned ?? alive.find(follows) ?? alive.sort((a, c) => near(a) - near(c))[0]
+  const nearest = assigned ?? alive.find(follows) ?? alive.filter(u=>u.mode!=='hold').sort((a, c) => near(a) - near(c))[0]
+  if(!nearest)return
   if (!assigned) notify(s, nearest.id + ' 前往回收 C4')
   b.retriever = nearest.id
   if (follows(nearest)) return
@@ -556,7 +624,12 @@ function recoverBomb(s) {
   const other = spot.next
   const viaEnd = other && dist(nearest, at(s, other)) < dist(nearest, at(s, b.drop))
   setRoute(s, nearest, viaEnd ? other : b.drop)
-  if (other) nearest.path.push(viaEnd ? b.drop : other)
+  if (other) {
+    // The nearer endpoint can be the landmark the player is guarding.
+    // A new leg still has to leave that post along a walkable path.
+    leavePosition(s,nearest)
+    nearest.path.push(viaEnd ? b.drop : other)
+  }
 }
 export function tick(s, dt) {
   if (s.phase !== 'live') return
@@ -624,7 +697,8 @@ export function tick(s, dt) {
         move(s, u, dt * (u.mode === 'rush' ? 0.65 : 0.48), target)
       }
       u.angle = Math.atan2(target.y - u.y, target.x - u.x)
-    } else if (!waiting.has(u)) move(s, u, dt)
+    } else if (u.waiting||u.stage?.remaining===0) watchApproach(s,u)
+    else if (!waiting.has(u)) move(s, u, dt)
   }
   for (const [u, e, damage, kind, trade] of hits) {
     if (!e.hp) continue

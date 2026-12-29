@@ -101,14 +101,19 @@ export function MapList({ value, onChange }) {
     </div>
   )
 }
-export function Page({ type, sub, actions, children, back = 'home', title }) {
+export function Page({ type, sub, actions, children, back = 'home', backLabel, title }) {
   const m = modes[type]
   return (
     <main className={'shell page page-' + type} style={{ '--tone': m.color }}>
       <div className="page-head">
         {!location.hash.startsWith('#screen/') && (
-          <button className="icon glass" onClick={() => go(back)} aria-label="返回">
-            <ChevronLeft />
+          <button
+            className={backLabel ? 'btn' : 'icon glass'}
+            onClick={() => go(back)}
+            aria-label={backLabel || '返回'}
+          >
+            <ChevronLeft size={backLabel ? 16 : 24} />
+            {backLabel}
           </button>
         )}
         <div>

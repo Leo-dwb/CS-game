@@ -11,13 +11,14 @@ import {
   RotateCw,
   Shield,
   Skull,
+  Waypoints,
   X,
 } from 'lucide-react'
-import { Btn, Seg } from './ui.jsx'
+import { Btn, Seg, useApp } from './ui.jsx'
 import { utilityLayers } from './radar.jsx'
 import { ItemIcon, WeaponIcon } from './roster-icons.jsx'
 import { maps, byMap, radarUrl } from '../shared/maps.js'
-import { maxDemoBytes, tickRate, position, throwTrail } from '../shared/demo.js'
+import { maxDemoBytes, tickRate, position, throwTrail, numberRounds } from '../shared/demo.js'
 import './demo.css'
 
 const local = ['localhost', '127.0.0.1'].includes(location.hostname)
@@ -57,7 +58,7 @@ export function Demo() {
       if (response.status === 404) throw Error('当前赛点服务尚未更新，请重启本机服务。')
       const data = await response.json()
       if (!response.ok) throw Error(data.error || '解析失败，请检查录像。')
-      setDemo({ ...data, file: file.name })
+      setDemo({ ...data, rounds: numberRounds(data.rounds), file: file.name })
     } catch (e) {
       if (!abort.signal.aborted)
         fail(e instanceof TypeError ? '无法连接本机服务，请确认赛点正在运行。' : e.message)
@@ -246,7 +247,7 @@ function TeamRoster({ team, players, names, focus, choose, map }) {
           合计 {money(total)}
         </span>
       </h3>
-      {players.map(({ id, pos }, index) => {
+      {players.map(({ id, pos, slot }) => {
         const live = pos?.hp > 0
         const status = pos ? '阵亡' : '无数据'
         return (
@@ -257,7 +258,7 @@ function TeamRoster({ team, players, names, focus, choose, map }) {
             className={!live ? 'out' : pos.hp <= 25 ? 'low' : ''}
             style={{ '--health': (live ? pos.hp : 100) + '%' }}
           >
-            <span className="demo-slot">{index + 1}</span>
+            <span className="demo-slot">{slot}</span>
             <b className="demo-nickname" title={names[id]}>
               {names[id]}
             </b>
@@ -292,7 +293,48 @@ function TeamRoster({ team, players, names, focus, choose, map }) {
   )
 }
 
+// Copy just the visible game state as independent board items on both floors.
+function boardFromFrame({ map, floor, players, deaths, effects, bomb, throws, tick, snapshot }) {
+  const items = []
+  function mark(tool, [x, y, layer], color, extra) {
+    items.push({ tool, x, y, floor: layer, color, ...extra })
+  }
+  for (const a of effects) {
+    if (a.type !== 'flash' && a.type !== 'he') mark(a.type, a.point, utilityColors[a.type])
+  }
+  for (const e of deaths) {
+    if (e.point) mark('death', e.point, '#ff9279', { text: players.find((p) => p.id === e.user)?.slot })
+  }
+  const planted = bomb?.type === 'plant'
+  if (planted && bomb.point) mark('bomb', bomb.point, '#ff6249')
+  for (const { team, slot, pos } of players) {
+    if (!pos?.hp) continue
+    mark(side(team), [pos.x, pos.y, pos.floor], color(team), {
+      text: slot,
+      player: {
+        name: slot,
+        yaw: pos.yaw,
+        hp: pos.hp,
+        weapon: pos.weapon?.slice(0, 64),
+        c4: !planted && pos.inventory?.includes('c4'),
+      },
+    })
+  }
+  for (const track of throws) {
+    for (const layer of byMap[map].frames.keys()) {
+      const head = throwTrail(track, tick, layer)?.head
+      if (head)
+        mark('projectile', [...head, layer], utilityColors[track.type], { text: itemLabels[track.type] })
+    }
+  }
+  for (const a of effects) {
+    if (a.type === 'flash' || a.type === 'he') mark(a.type, a.point, utilityColors[a.type])
+  }
+  return { map, floor, layout: 2, snapshot, items }
+}
+
 function Replay({ demo }) {
+  const { create } = useApp()
   const { rounds, names, map } = demo
   const [number, setNumber] = useState(0)
   const round = rounds[number]
@@ -301,19 +343,33 @@ function Replay({ demo }) {
   const [speed, setSpeed] = useState(1)
   const [focus, select] = useState(null)
   const [floor, setFloor] = useState(0)
-  const [trails, showTrails] = useState(true)
+  const [opening, setOpening] = useState(false)
   const [throwsVisible, showThrows] = useState(true)
-  const [labels, showLabels] = useState(true)
   const [filter, setFilter] = useState('round')
   const [overview, setOverview] = useState(false)
   const [target, setTarget] = useState(null)
   const players = round.players.map((p) => ({ ...p, pos: position(p.samples, tick) }))
+  const deaths = round.events.filter((e) => e.type === 'death' && e.tick <= tick)
+  const bomb = round.events.findLast((e) => e.type !== 'death' && e.tick <= tick)
+  const effects = round.areas.filter((a) => a.tick <= tick && tick < a.end)
+  const throws = throwsVisible ? (round.throws ?? []) : []
+  const frame = { map, players, tick, floor, deaths, effects, bomb, throws }
   const focused = players.find((p) => p.id === focus)
   const clamp = (value) => Math.min(round.end, Math.max(round.start, value))
   function toggle() {
     setOverview(false)
     if (tick >= round.end) seek(round.start)
     play(!playing)
+  }
+  async function openBoard() {
+    play(false)
+    setOpening(true)
+    try {
+      const snapshot = 'R' + (number + 1) + ' · ' + clock(tick - round.start)
+      await create('board', boardFromFrame({ ...frame, snapshot }))
+    } finally {
+      setOpening(false)
+    }
   }
   function jump(i, event) {
     const r = rounds[i]
@@ -409,14 +465,17 @@ function Replay({ demo }) {
               <ChevronRight />
             </button>
             <div className="demo-toggles">
-              <button aria-pressed={trails} onClick={() => showTrails(!trails)}>
-                走位
-              </button>
               <button aria-pressed={throwsVisible} onClick={() => showThrows(!throwsVisible)}>
                 投掷轨迹
               </button>
-              <button aria-pressed={labels} onClick={() => showLabels(!labels)}>
-                名字
+              <button
+                className="demo-board"
+                disabled={opening}
+                onClick={openBoard}
+                title="暂停并将当前局面带入战术板"
+              >
+                <Waypoints size={16} />
+                {opening ? '创建中…' : '转入战术板'}
               </button>
             </div>
           </div>
@@ -466,9 +525,7 @@ function Replay({ demo }) {
           </>
         ) : (
           <>
-            <Radar
-              {...{ map, players, tick, floor, focus, round, names, labels, trails, throwsVisible, choose }}
-            />
+            <Radar {...frame} focus={focus} choose={choose} />
             <div className="demo-progress">
               <div className="demo-ticks">
                 {round.events.map((e, i) => (
@@ -519,7 +576,7 @@ function Replay({ demo }) {
         )}
       </section>
       <aside className="demo-roster glass">
-        {[2, 3].map((team) => (
+        {[3, 2].map((team) => (
           <TeamRoster
             key={team}
             team={team}
@@ -694,43 +751,18 @@ function ThrowTrails({ tracks, tick, floor, scale }) {
   })
 }
 
-function Radar({ map, players, tick, floor, focus, round, names, labels, trails, throwsVisible, choose }) {
+function Radar({ map, players, tick, floor, focus, deaths, effects, bomb, throws, choose }) {
   const arena = byMap[map]
-  const [, top, width, height] = arena.frames[floor]
+  const [, , width, height] = arena.frames[floor]
   const scale = Math.max(width, height) / 980
   const onFloor = (point) => point?.[2] === floor
   const visible = players
     .filter((p) => p.pos?.floor === floor && p.pos.hp)
     .sort((a, b) => Number(a.id === focus) - Number(b.id === focus))
-  const recent = round.events.filter((e) => e.tick <= tick)
-  const bomb = recent.filter((e) => e.type !== 'death').at(-1)
-  const labelBoxes = []
-  const offsets = new Map()
-  for (const p of [...visible].reverse()) {
-    if (!labels && p.id !== focus) continue
-    const { x, y } = p.pos
-    for (const dy of [-30, 48, -63, 81]) {
-      const cy = y + dy * scale
-      if (
-        cy < top + 20 * scale ||
-        cy > top + height - 5 * scale ||
-        labelBoxes.some((b) => Math.abs(b.x - x) < 132 * scale && Math.abs(b.y - cy) < 30 * scale) ||
-        visible.some(
-          (v) => Math.abs(v.pos.x - x) < 84 * scale && Math.abs(v.pos.y - cy + 9 * scale) < 27 * scale,
-        )
-      )
-        continue
-      offsets.set(p.id, dy)
-      labelBoxes.push({ x, y: cy })
-      break
-    }
-  }
   const { areas, icons } = utilityLayers(
     arena,
     floor,
-    round.areas
-      .filter((a) => a.tick <= tick && tick < a.end && onFloor(a.point))
-      .map((a) => ({ kind: a.type, x: a.point[0], y: a.point[1] })),
+    effects.filter((a) => onFloor(a.point)).map((a) => ({ kind: a.type, x: a.point[0], y: a.point[1] })),
   )
   return (
     <RadarBase map={map} floor={floor}>
@@ -743,29 +775,9 @@ function Radar({ map, players, tick, floor, focus, round, names, labels, trails,
           </text>
         </g>
       )}
-      {trails &&
-        visible.map(({ pos, samples, id, team }) => {
-          const path = [[pos.x, pos.y]]
-          for (let i = pos.index; i >= 0 && tick - samples[i][0] <= 3 * tickRate; i--) {
-            const [, x, y, f, , hp] = samples[i]
-            if (f !== floor || !hp || Math.hypot(x - path.at(-1)[0], y - path.at(-1)[1]) > 65) break
-            path.push([x, y])
-          }
-          return (
-            <polyline
-              key={id}
-              points={path.join(' ')}
-              fill="none"
-              stroke={color(team)}
-              strokeWidth={(id === focus ? 7 : 4) * scale}
-              opacity={focus == null || focus === id ? 0.85 : 0.32}
-              strokeLinecap="round"
-            />
-          )
-        })}
-      {throwsVisible && <ThrowTrails tracks={round.throws ?? []} tick={tick} floor={floor} scale={scale} />}
-      {recent
-        .filter((e) => e.type === 'death' && onFloor(e.point))
+      <ThrowTrails tracks={throws} tick={tick} floor={floor} scale={scale} />
+      {deaths
+        .filter((e) => onFloor(e.point))
         .map((e, i) => {
           const live = tick - e.tick < tickRate * 2
           const [x, y] = e.point
@@ -792,18 +804,18 @@ function Radar({ map, players, tick, floor, focus, round, names, labels, trails,
             </g>
           )
         })}
-      {visible.map(({ id, pos, team }) => {
+      {visible.map(({ id, pos, team, slot }) => {
         const selected = id === focus
-        const label = [...names[id]]
         return (
           <g
             key={id}
+            data-slot={slot}
             transform={'translate(' + pos.x + ',' + pos.y + ') scale(' + scale + ')'}
             onClick={() => choose(id)}
             style={{ cursor: 'pointer' }}
           >
             <title>
-              {names[id]} · {pos.hp} HP
+              {slot} 号 · {pos.hp} HP
             </title>
             {selected && <circle r="26" fill="none" stroke="white" strokeWidth="4" />}
             <path
@@ -814,20 +826,9 @@ function Radar({ map, players, tick, floor, focus, round, names, labels, trails,
               strokeWidth="2"
             />
             <circle r="17" fill={color(team)} stroke="#071223" strokeWidth="4" />
-            {offsets.has(id) && (
-              <text
-                textAnchor="middle"
-                fontSize="23"
-                fill={selected ? '#fff' : color(team)}
-                paintOrder="stroke"
-                stroke="#081320"
-                strokeWidth="6"
-                strokeLinejoin="round"
-                y={offsets.get(id)}
-              >
-                {label.length > 10 ? label.slice(0, 9).join('') + '…' : names[id]}
-              </text>
-            )}
+            <text textAnchor="middle" y="8" fontSize="23" fontWeight="800" fill="#071223">
+              {slot}
+            </text>
           </g>
         )
       })}

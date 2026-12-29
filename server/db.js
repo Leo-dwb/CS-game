@@ -73,11 +73,35 @@ export const who = (req) =>
   db.prepare('SELECT email FROM sessions WHERE id=? AND until>?').get(cookie(req), Date.now())?.email
 const coords = z.number().min(-1000).max(2000)
 const shape = z.object({
-  tool: z.enum(['pen', 'arrow', 'line', 'text', 'T', 'CT', 'bomb', 'smoke', 'flash', 'fire', 'incendiary', 'he']),
+  tool: z.enum([
+    'pen',
+    'arrow',
+    'line',
+    'text',
+    'T',
+    'CT',
+    'bomb',
+    'smoke',
+    'flash',
+    'fire',
+    'incendiary',
+    'he',
+    'death',
+    'projectile',
+  ]),
   x: coords,
   y: coords,
   color: z.string().regex(/^#[0-9a-f]{6}$/i),
   text: z.string().max(36).optional(),
+  player: z
+    .object({
+      name: z.string().max(96),
+      yaw: z.number().min(-720).max(720),
+      hp: z.number().positive(),
+      weapon: z.string().max(64).optional(),
+      c4: z.boolean().optional(),
+    })
+    .optional(),
   points: z
     .array(z.tuple([coords, coords]))
     .max(300)
@@ -86,6 +110,7 @@ const shape = z.object({
 })
 export const boardSchema = z.object({
   layout: z.literal(2).optional(),
+  snapshot: z.string().max(32).optional(),
   map: z.enum(pool),
   floor: z.int().min(0).max(1),
   items: z.array(shape).max(200),

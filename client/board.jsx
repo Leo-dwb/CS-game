@@ -21,7 +21,7 @@ import {
   Hand,
 } from 'lucide-react'
 import { maps, byMap } from '../shared/maps.js'
-import { Plane, Shape, markerScale, MapCredit } from './radar.jsx'
+import { Plane, Shape, markerScale, MapCredit, playerOffsets } from './radar.jsx'
 import { boardLayout } from './board-layout.js'
 import {
   Page,
@@ -77,13 +77,13 @@ const colors = ['#ffd365', '#64c7ff', '#f97176', '#6beab2', '#f8faff']
 const emptyView = { x: 0, y: 0, z: 1 }
 const clamp = (v, max) => Math.max(0, Math.min(max, v))
 export function Board({ room, send }) {
-  const { remember, notice } = useApp()
+  const { remember, notice, fromDemo } = useApp()
   const host = room.role === 'A',
     svg = useRef(),
     gesture = useRef(null),
     stack = useRef([]),
     future = useRef([])
-  const [tool, pick] = useState(host ? 'arrow' : 'hand'),
+  const [tool, pick] = useState(host ? (room.state.snapshot ? 'select' : 'arrow') : 'hand'),
     [color, ink] = useState(colors[0]),
     [v, view] = useState(emptyView)
   const [doc, setDoc] = useState(() => boardLayout(room.state)),
@@ -96,10 +96,16 @@ export function Board({ room, send }) {
   }, [room.state])
   const map = byMap[doc.map]
   const [photo, setPhoto] = useState(true),
-    [labels, setLabels] = useState(true)
+    [labels, setLabels] = useState(!doc.snapshot)
   const frame = map.frames[doc.floor]
   const [left, top, width, height] = frame
   const scale = markerScale(frame)
+  const offsets = playerOffsets(
+    doc.items.filter((s) => s.player && s.floor === doc.floor),
+    frame,
+    scale,
+  )
+  const boardTitle = doc.snapshot ? map.id + ' · ' + doc.snapshot : map.id
   useEffect(() => view(emptyView), [doc.map, doc.floor])
   function commit(next, prior = doc, record = true) {
     if (!host) return
@@ -148,9 +154,10 @@ export function Board({ room, send }) {
       return
     }
     if (['T', 'CT', 'bomb'].includes(tool)) {
-      const count = doc.items.filter((i) => i.tool === tool).length
-      if (count >= (tool === 'bomb' ? 1 : 5)) return notice('已放满，可用移动工具调整')
-      p.text = (tool === 'CT' ? 'C' : tool) + (count + 1)
+      const placed = doc.items.filter((i) => i.tool === tool)
+      if (placed.length >= (tool === 'bomb' ? 1 : 5)) return notice('已放满，可用移动工具调整')
+      const prefix = tool === 'CT' ? 'C' : tool
+      p.text = [1, 2, 3, 4, 5].map((n) => prefix + n).find((id) => !placed.some((i) => i.text === id))
     }
     if (tool === 'select' && !(index >= 0)) return
     svg.current.setPointerCapture(e.pointerId)
@@ -180,6 +187,14 @@ export function Board({ room, send }) {
     }
     const { x, y } = coords(e),
       items = [...g.doc.items]
+    // Placing the C4 on the ground takes it off the recorded carrier.
+    if (tool === 'bomb') {
+      const carrier = items.findIndex((item) => item.player?.c4)
+      if (carrier >= 0) {
+        const item = items[carrier]
+        items[carrier] = { ...item, player: { ...item.player, c4: false } }
+      }
+    }
     if (tool === 'select') {
       const p = items[g.index],
         dx = x - g.p.x,
@@ -280,8 +295,9 @@ export function Board({ room, send }) {
   return (
     <Page
       type="board"
-      title={map.id}
-      back="board"
+      title={boardTitle}
+      back={fromDemo ? 'demo' : 'board'}
+      backLabel={fromDemo ? '返回复盘' : undefined}
       sub={
         host
           ? '房主 · ' + room.watchers + ' 人观看'
@@ -298,7 +314,7 @@ export function Board({ room, send }) {
             <Btn
               kind="primary"
               onClick={() => {
-                title(map.id + ' 战术')
+                title(boardTitle + ' 战术')
                 show('save')
               }}
             >
@@ -422,7 +438,10 @@ export function Board({ room, send }) {
           >
             <Plane map={doc.map} floor={doc.floor} surface={photo ? 'enhanced' : 'vector'} labels={labels} />
             {doc.items.map(
-              (s, i) => s.floor === doc.floor && <Shape key={i} item={s} i={i} map={map} scale={scale} />,
+              (s, i) =>
+                s.floor === doc.floor && (
+                  <Shape key={i} item={s} i={i} map={map} scale={scale} labelOffset={offsets.get(s)} />
+                ),
             )}
           </svg>
           <p className="note board-note">

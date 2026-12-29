@@ -185,7 +185,7 @@ form.join > svg {
 }
 .feature-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: clamp(14px, 1.55vw, 26px);
   margin-top: 30px;
 }
@@ -236,6 +236,26 @@ form.join > svg {
 }
 .tile3 {
   background-position: right bottom;
+}
+.tile4 {
+  background:
+    radial-gradient(circle at 50% 44%, #66f6c455, transparent 34%),
+    linear-gradient(145deg, #216c7288, #1028445c),
+    url(/maps/mirage-radar.png) center 58% / 130% no-repeat;
+}
+.cover-play {
+  position: absolute;
+  top: 44%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 24%;
+  height: 24%;
+  padding: 6% 5% 6% 7%;
+  border: 2px solid #bafbea;
+  background: #0b333cbf;
+  border-radius: 50%;
+  color: #ccfff5;
+  box-shadow: 0 0 0 10px #85ffe320, 0 0 0 24px #84ffdb11, 0 0 60px #42ffd080;
 }
 .feature .art {
   position: absolute;
@@ -495,6 +515,20 @@ form.join > svg {
 .dot {
   color: #57677b;
 }
+@media (min-width: 921px) {
+  .feature-copy {
+    left: clamp(14px, 1.35vw, 22px);
+  }
+  .feature-button {
+    right: 14px;
+    bottom: clamp(49px, 4.4vw, 67px);
+    width: 32px;
+    height: 32px;
+  }
+  .feature-copy h2 {
+    font-size: clamp(22px, 2vw, 31px);
+  }
+}
 @media (max-width: 1150px) {
   .logo {
     font-size: 24px;
@@ -514,15 +548,6 @@ form.join > svg {
   .feature-grid .feature {
     min-height: 310px;
   }
-  .feature-copy h2 {
-    font-size: 25px;
-  }
-  .feature-button {
-    width: 33px;
-    height: 33px;
-    right: 15px;
-    bottom: 21px;
-  }
   .feature-copy {
     left: 16px;
   }
@@ -539,6 +564,11 @@ form.join > svg {
   }
   .tile-icon svg {
     width: 21px;
+  }
+}
+@media (min-width: 921px) and (max-width: 1150px) {
+  .feature-button {
+    display: none;
   }
 }
 @media (max-width: 920px) {
@@ -571,6 +601,22 @@ form.join > svg {
   }
   .feature-grid .feature {
     height: 39vw;
+  }
+  .feature-grid .feature[href='#demo'] {
+    grid-column: 1/-1;
+    min-height: 0;
+    height: clamp(150px, 29vw, 222px);
+  }
+  .feature .tile4 {
+    height: 100%;
+    background-size: auto, auto, cover;
+  }
+  .cover-play {
+    top: 42%;
+    left: 68%;
+    width: 56px;
+    height: 56px;
+    padding: 14px 12px 14px 16px;
   }
   .feature-copy {
     left: 23px;

@@ -19,8 +19,8 @@ function duel() {
   s.units = [u, e]
   s.teams.A.sync = null
   s.bomb.carrier = null
-  Object.assign(u, m.points.A, { at: 'A', path: ['k'], dest: 'k', nextShot: 0, delay: 0, joining: false })
-  Object.assign(e, m.points.k, { at: 'k', path: [], dest: 'k', nextShot: 99, mode: 'hold', joining: false })
+  Object.assign(u, m.points.A, { at: 'A', travel: 0, path: ['k'], dest: 'k', nextShot: 0, delay: 0, joining: false })
+  Object.assign(e, m.points.k, { at: 'k', travel: 0, path: [], dest: 'k', nextShot: 99, mode: 'hold', joining: false })
   return { s, u, e }
 }
 test('every map offers walkable corners that break actual sight and give a short exposure', () => {

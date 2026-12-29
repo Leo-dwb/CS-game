@@ -78,7 +78,7 @@ export function routeLength(map, spawn, keys) {
 
 // All members of a split share the same release time. A manual order takes
 // precedence over a pending release. Durations use the simulation clock.
-export function timing(map, spawn, plan) {
+export function timing(map, spawn, plan, flank=1) {
   const strategy = tempos.find((t) => t.id === plan.tempo)
   const routes = plan.routes.map((_, i) => plannedRoute(map, spawn, plan, i))
   const lengths = routes.map((route) => routeLength(map, spawn, route))
@@ -91,20 +91,20 @@ export function timing(map, spawn, plan) {
   if (strategy && strategy.id !== 'rush') {
     // Include the actual walk to each staging point and the staggered start.
     const speed = speedFor(mode)
-    release = (len * stage) / speed + 5
+    release = (len * stage) / speed + 1.6
     plan.groups.forEach((group, i) => {
       const { lane, stop } = formation(plan, { routes, stops }, i)
       let remain = stop,
         from = spawn,
-        length = i * columnGap
+        length = plan.groups.slice(0,i).filter(g=>routes[g][0]===routes[group][0]).length * columnGap
       for (const to of routes[group]) {
         const d = Math.min(remain, map.costs[from + to])
-        length += d * track(map, from, to, lane).ratio
+        length += d * track(map, from, to, lane * flank).ratio
         remain -= d
         if (remain <= 0) break
         from = to
       }
-      release = Math.max(release, length / speed + 2.5)
+      release = Math.max(release, length / speed + 2.6)
     })
   }
   return { routes, mode, release, stops }

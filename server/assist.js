@@ -1,6 +1,6 @@
 import { byMap, dist } from '../shared/maps.js'
 import { terrain, clearLine, walkableLine } from './terrain.js'
-import { blockedBySmoke, burning } from './utility.js'
+import { blockedBySmoke, burning, crossesFire } from './utility.js'
 import { walkTo } from './positions.js'
 import { trackPosition } from '../shared/tracks.js'
 
@@ -112,7 +112,7 @@ export function reliefPath(s, u, c) {
   const path = [start]
   for (let i = 0; i < waypoints.length - 1;) {
     let j = waypoints.length - 1
-    while (j > i + 1 && !walkableLine(grid, waypoints[i], waypoints[j])) j--
+    while (j > i + 1 && (!walkableLine(grid, waypoints[i], waypoints[j])||crossesFire(s,waypoints[i],waypoints[j]))) j--
     path.push(waypoints[j])
     i = j
   }
@@ -206,7 +206,7 @@ export function dispatch(s, sight, notify) {
 
 // If the support run crossed the player's route, rejoin it there. No
 // shortcut through a wall or across a waypoint, even after a new order.
-function rejoin(s, u, step) {
+export function rejoin(s, u, step) {
   if (!u.path.length || u.joining || u.stage || u.manualUntil > s.time) return false
   const map = byMap[s.map],
     to = u.path[0],
@@ -215,7 +215,7 @@ function rejoin(s, u, step) {
   const limit = Math.min(map.costs[u.at + to] - 1, u.travel + 205)
   for (let d = limit; d > u.travel + 6; d -= 6) {
     const p = trackPosition(map, u.at, to, u.lane, d)
-    if (dist(p, u) > step || !walkableLine(grid, u, p)) continue
+    if (dist(p, u) > step || !walkableLine(grid, u, p)||crossesFire(s,u,p)) continue
     if (s.units.some((v) => v !== u && v.team === u.team && v.hp && v.f === u.f && dist(v, p) < 28)) continue
     walkTo(u, p, step)
     u.travel = d
@@ -227,7 +227,7 @@ function rejoin(s, u, step) {
 export function advanceAid(s, u, target, dt) {
   const a = u.aid
   if (!a || u.mode === 'hold') return false
-  if (!a.back && burning(s, a.path[a.index])) cancelAid(u)
+  if (!a.back && (burning(s, a.path[a.index])||crossesFire(s,u,a.path[a.index]))) cancelAid(u)
   if (a.back) {
     const step = dt * u.speed * 1.35
     if (rejoin(s, u, step) || (walkTo(u, a.path[a.index], step) && --a.index < 0)) {

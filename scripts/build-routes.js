@@ -1,7 +1,7 @@
 // Compile walkable polylines once. Rebuild after updating a navigation diagram or landmark.
 import { writeFileSync } from 'node:fs'
 import { arenas } from '../shared/arenas.js'
-import { clearLine, terrain, stride as W } from '../server/terrain.js'
+import { openSegment, terrain, stride as W } from '../server/terrain.js'
 
 const offset = (p) => Math.floor(p.x / 2) + Math.floor(p.y / 2) * W
 const center = (i) => ({ x: (i % W) * 2 + 1, y: Math.floor(i / W) * 2 + 1 })
@@ -48,7 +48,7 @@ function route(grid, d, start, end) {
   for (let i = 0; i < path.length - 1;) {
     let j = path.length - 1
     for (; j > i + 1; j--) {
-      if (!clearLine(grid, path[i], path[j])) continue
+      if (!openSegment(grid, path[i], path[j])) continue
       const len = Math.hypot(path[j].x - path[i].x, path[j].y - path[i].y)
       let ok = true
       for (let a = 2; a < len - 2; a += 2) {

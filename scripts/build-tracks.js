@@ -2,7 +2,7 @@
 // Run after build-routes.js. All tracks use the same entrances and exits.
 import { writeFileSync } from 'node:fs'
 import { maps, dist, lanePosition } from '../shared/maps.js'
-import { terrain, clearLine } from '../server/terrain.js'
+import { terrain, openSegment as clearLine } from '../server/terrain.js'
 
 function sections(map, a, b, grid) {
   const pts = map.segments[a + b]
@@ -19,10 +19,10 @@ function sections(map, a, b, grid) {
       const lo = lanePosition(map, a, b, Math.max(0, d - 15)),
         hi = lanePosition(map, a, b, d + 15)
       const norm = dist(lo, hi) || 1
-      const row = [{ x: p.x, y: p.y, offset: 0 }]
+      const row = [{ x: +p.x.toFixed(4), y: +p.y.toFixed(4), offset: 0 }]
       if (d > 0)
         for (const sign of [-1, 1]) {
-          for (let w = 4; w <= 40; w += 4) {
+          for (let w = 2; w <= 40; w += (w<16?2:4)) {
             const offset = sign * w
             const q = {
               x: Math.round(p.x + ((lo.y - hi.y) * offset) / norm),
@@ -70,7 +70,7 @@ function solve(rows, desired, grid, length, bias = 0.68) {
     // same strip of floor as the outside player.
     const sign = Math.sign(desired)
     const available = Math.max(...row.map((q) => q.offset * sign))
-    const target = (sign * available * Math.abs(desired)) / 2
+    const target = sign * available * (Math.abs(desired)===2?1:.4)
     for (const q of row) {
       q.score = Infinity
       for (const { p, weight } of q.links) {
@@ -96,6 +96,18 @@ function solve(rows, desired, grid, length, bias = 0.68) {
     if (dist(a, b) + dist(b, c) - dist(a, c) > 0.24 || !clearLine(grid, a, c)) out.push(b)
   }
   out.push(trace.at(-1))
+  // Round sharp changes in heading, without drifting across a doorway.
+  // A correction is legal only if both adjacent segments stay traversable.
+  for(let pass=0;pass<4;pass++){
+    for(let i=1;i<out.length-1;i++){
+      const a=out[i-1],p=out[i],b=out[i+1]
+      const da=dist(a,p),db=dist(p,b)
+      const weight=Math.min(.28,4/(da+db||1))
+      const q={}
+      for(const axis of ['x','y'])q[axis]=+(p[axis]+weight*((a[axis]-p[axis])*db+(b[axis]-p[axis])*da)/(da+db||1)).toFixed(4)
+      if(clearLine(grid,a,q)&&clearLine(grid,q,b)&&[[2,0],[-2,0],[0,2],[0,-2]].every(([x,y])=>clearLine(grid,q,{x:q.x+x,y:q.y+y})))out[i]=q
+    }
+  }
   const len = out.slice(1).reduce((s, q, i) => s + dist(q, out[i]), 0)
   // Ease back toward the shortest walk on tight bends instead of dropping
   // the entire alternative when a wide swing would miss the rendezvous.

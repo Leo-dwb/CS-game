@@ -1,5 +1,5 @@
 import paths from './tracks.json' with { type: 'json' }
-import { dist, sampleLine } from './maps.js'
+import { dist } from './maps.js'
 
 export const columnGap = 40
 const formations = [[], [0], [-2, 2], [0, -2, 2], [-1, 1, -2, 2], [0, -2, 2, -1, 1]]
@@ -31,12 +31,25 @@ export function track(map, from, to, lane = 0) {
     points = [points[0], ...(forward ? turns : turns.reverse()), points.at(-1)]
     length = points.slice(1).reduce((sum, p, i) => sum + dist(p, points[i]), 0)
   }
-  const result = { points, length, ratio: length / map.costs[edge] }
+  const ratio=length/map.costs[edge]
+  const stops=[0]
+  for(let i=1;i<points.length;i++)stops.push(stops[i-1]+dist(points[i-1],points[i])/ratio)
+  stops[stops.length-1]=map.costs[edge]
+  const result = { points, length, ratio,stops }
   cache.set(key, result)
   return result
 }
 // Store progress in corridor units for spacing, staging and exact reversals.
 export function trackPosition(map, from, to, lane, travel) {
-  const { points, ratio } = track(map, from, to, lane)
-  return sampleLine(points, travel * ratio)
+  const { points, stops } = track(map, from, to, lane)
+  if(points[0].f!==points.at(-1).f)return {x:points[0].x,y:points[0].y,i:1}
+  let i=1,hi=points.length-1
+  while(i<hi){
+    const mid=(i+hi)>>1
+    if(stops[mid]<=travel+1e-8)i=mid+1
+    else hi=mid
+  }
+  const a=points[i-1],b=points[i]
+  const t=Math.max(0,Math.min(1,(travel-stops[i-1])/(stops[i]-stops[i-1]||1)))
+  return {x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t,i}
 }

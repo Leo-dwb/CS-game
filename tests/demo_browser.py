@@ -1,7 +1,7 @@
 """Set MP_DEMO to a local competitive .dem for a full round-trip check."""
 import os
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 
 base = os.getenv('MP_URL', 'http://127.0.0.1:4173')
 folder = Path('.evidence')
@@ -12,7 +12,7 @@ with sync_playwright() as pw:
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.goto(base + '/#home')
-    page.locator('.demo-link').click()
+    page.locator('.feature-grid a[href="#demo"]').click()
     file = page.locator('input[type=file]')
     page.locator('.demo-drop').wait_for()
     page.screenshot(path=folder/'demo-import.png')
@@ -117,7 +117,38 @@ with sync_playwright() as pw:
     assert radar.locator('[data-throw]').count()==0
     toggle.click()
     assert radar.locator('[data-throw]').count()==1
+    assert radar.locator('polyline').count()==0
     radar.screenshot(path=folder/'utility-demo.png')
+    page.get_by_role('button',name='转入战术板').click()
+    canvas=page.locator('.board-svg')
+    canvas.wait_for(timeout=5000)
+    assert canvas.locator('[data-marker=T]').count()==5
+    assert canvas.locator('[data-marker=CT]').count()==5
+    first=canvas.locator('[data-marker=T]').first
+    assert 'translate(510 440)' in first.get_attribute('transform')
+    assert '21 HP' in first.locator('title').text_content()
+    assert 'C4' in first.locator('title').text_content()
+    assert canvas.locator('[data-effect]').count()==5
+    assert '217.5' in canvas.locator('[data-marker=projectile]').get_attribute('transform')
+    page.get_by_role('button',name='烟雾',exact=True).click()
+    canvas.click(position={'x':90,'y':100})
+    expect(canvas.locator('[data-effect=smoke]')).to_have_count(2)
+    page.get_by_title('撤销',exact=True).click()
+    expect(canvas.locator('[data-effect=smoke]')).to_have_count(1)
+    page.get_by_title('重做',exact=True).click()
+    expect(canvas.locator('[data-effect=smoke]')).to_have_count(2)
+    page.get_by_role('button',name='C4',exact=True).click()
+    canvas.click(position={'x':200,'y':170})
+    expect(canvas.locator('[data-marker=bomb]')).to_have_count(1)
+    assert 'C4' not in first.locator('title').text_content()
+    page.get_by_title('撤销',exact=True).click()
+    expect(first.locator('title')).to_contain_text('C4')
+    page.screenshot(path=folder/'demo-board.png',full_page=True)
+    page.get_by_role('button',name='返回复盘').click()
+    radar.wait_for()
+    assert slider.input_value()=='6'
+    assert radar.locator('[data-effect=smoke]').count()==1
+    print('PASS paused frame, editable board, undo and resume')
     page.get_by_label('前进 5 秒').click()
     assert radar.locator('[data-throw]').count()==0
     assert radar.locator('[data-effect]').count()==3
@@ -189,6 +220,14 @@ with sync_playwright() as pw:
         page.locator('.demo-events button').first.click()
         page.get_by_label('暂停').click()
         page.get_by_label('前进 5 秒').click()
+        paused=slider.input_value()
+        page.get_by_role('button',name='转入战术板').click()
+        canvas.wait_for(timeout=5000)
+        assert canvas.locator('[data-marker=death]').count()>=1
+        page.screenshot(path=folder/'demo-board-real.png',full_page=True)
+        page.get_by_role('button',name='返回复盘').click()
+        radar.wait_for()
+        assert slider.input_value()==paused
         for w,h in [(1440,900),(1280,720),(923,800),(390,844),(320,600)]:
             page.set_viewport_size({'width':w,'height':h})
             page.wait_for_timeout(120)

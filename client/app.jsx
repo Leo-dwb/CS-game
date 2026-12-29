@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react'
+import React, { Activity, useState, useEffect, useCallback, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   ChevronRight,
@@ -13,6 +13,7 @@ import {
   Hash,
   Menu,
   Film,
+  Play,
   X,
 } from 'lucide-react'
 import '@fontsource/barlow/latin-600.css'
@@ -48,6 +49,11 @@ import { GameSetup, Game } from './play.jsx'
 import { Demo } from './demo.jsx'
 import './styles.css'
 
+const features = {
+  ...modes,
+  demo: { title: 'Demo 复盘', en: 'DEMO REPLAY', label: '导入录像，定格讲解', icon: Film, color: '#71e8ce' },
+}
+
 const dateString = (ts) =>
   new Date(ts).toLocaleString('zh-CN', {
     month: 'numeric',
@@ -75,37 +81,33 @@ function Home() {
             </span>
           </h1>
         </div>
-        <div className="lobby-tools">
-          <a className="demo-link glass" href="#demo">
-            <Film size={18} />
-            Demo 复盘
-          </a>
-          <form
-            className="join glass"
-            onSubmit={(e) => {
-              e.preventDefault()
-              join(code)
-            }}
-          >
-            <Hash size={18} />
-            <input
-              aria-label="输入房间码"
-              placeholder="输入房间码"
-              autoComplete="off"
-              value={code}
-              maxLength={10}
-              onChange={(e) => setCode(e.target.value.trim().toUpperCase())}
-            />
-            <button>
-              加入房间 <ArrowRight size={17} />
-            </button>
-          </form>
-        </div>
+        <form
+          className="join glass"
+          onSubmit={(e) => {
+            e.preventDefault()
+            join(code)
+          }}
+        >
+          <Hash size={18} />
+          <input
+            aria-label="输入房间码"
+            placeholder="输入房间码"
+            autoComplete="off"
+            value={code}
+            maxLength={10}
+            onChange={(e) => setCode(e.target.value.trim().toUpperCase())}
+          />
+          <button>
+            加入房间 <ArrowRight size={17} />
+          </button>
+        </form>
       </div>
       <div className="feature-grid">
-        {Object.entries(modes).map(([type, m], i) => (
+        {Object.entries(features).map(([type, m], i) => (
           <a key={type} className="feature glass" href={'#' + type} style={{ '--tone': m.color }}>
-            <div className={'art tile' + i} />
+            <div className={'art tile' + i}>
+              {type === 'demo' && <Play className="cover-play" fill="currentColor" />}
+            </div>
             <div className="shade" />
             <div className="corner">
               <div className="tile-icon">
@@ -198,7 +200,7 @@ function Header({ active }) {
   useEffect(() => toggle(false), [active])
   const nav = (
     <>
-      {Object.entries({ home: { title: '大厅' }, ...modes, demo: { title: 'Demo 复盘' } }).map(([t, m]) => (
+      {Object.entries({ home: { title: '大厅' }, ...features }).map(([t, m]) => (
         <a key={t} className={active === t ? 'active' : ''} href={'#' + t} onClick={() => toggle(false)}>
           {m.title}
         </a>
@@ -525,6 +527,7 @@ function App() {
     [me, setMe] = useState({ lan: [], pool: { demo: true } }),
     [online, onlineSet] = useState(navigator.onLine)
   const [records, setRecords] = useState(readLocal('guest', []))
+  const [demoRoom, setDemoRoom] = useState(null)
   const nt = useRef(),
     busy = useRef(false)
   const notice = useCallback((text) => {
@@ -578,6 +581,7 @@ function App() {
     busy.current = true
     try {
       const a = await api('create', { type, options, name })
+      if (page === 'demo' && type === 'board' && options.snapshot && !modal) setDemoRoom(a.code)
       if (type === 'guess' && options.mode === 'daily') put('daily.' + today(), a.code)
       if (options.mode === 'scan' || options.mode === 'race' || options.bot === false)
         sessionStorage.setItem('mp.show', a.code)
@@ -594,7 +598,9 @@ function App() {
   }
   useEffect(() => {
     function routeChange() {
-      setRoute(location.hash.slice(1) || 'home')
+      const next = location.hash.slice(1) || 'home'
+      setRoute(next)
+      setDemoRoom((code) => (next === 'r/' + code ? code : null))
       setModal('')
       scrollTo(0, 0)
     }
@@ -612,10 +618,10 @@ function App() {
     }
   }, [])
   const [page, arg, invite] = route.split('/')
+  const fromDemo = page === 'r' && arg === demoRoom
   const active = page === 'r' ? roomType : page === 'local' ? 'bp' : page
   useEffect(() => {
-    document.title =
-      (active === 'demo' ? 'Demo 复盘' : modes[active]?.title || '竞技大厅') + ' · 赛点 MATCHPOINT'
+    document.title = (features[active]?.title || '竞技大厅') + ' · 赛点 MATCHPOINT'
   }, [active])
   const Component =
     {
@@ -626,17 +632,34 @@ function App() {
       board: BoardSetup,
       guess: GuessSetup,
       game: GameSetup,
-      demo: Demo,
     }[page] || Home
   return (
     <AppCtx.Provider
-      value={{ notice, setModal, me, updateMe, records, remember, importGuest, create, join, enter, online }}
+      value={{
+        notice,
+        setModal,
+        me,
+        updateMe,
+        records,
+        remember,
+        importGuest,
+        create,
+        join,
+        enter,
+        online,
+        fromDemo,
+      }}
     >
       {page !== 'screen' && <Header active={active} />}
+      {(page === 'demo' || fromDemo) && (
+        <Activity mode={fromDemo ? 'hidden' : 'visible'}>
+          <Demo />
+        </Activity>
+      )}
       {page === 'r' ? (
         <Room key={route} code={arg} invite={invite} setType={setType} />
       ) : (
-        <Component key={route} arg={arg} projection={page === 'screen'} />
+        page !== 'demo' && <Component key={route} arg={arg} projection={page === 'screen'} />
       )}
       {modal === 'login' && <Account />}
       {modal === 'history' && <Archive />}

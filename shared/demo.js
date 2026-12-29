@@ -1,6 +1,33 @@
 export const maxDemoBytes = 512 * 1024 * 1024
 export const tickRate = 64
 export const sampleStep = 8
+export const demoNumbers = { CT: ['1', '2', '3', '4', '5'], T: ['6', '7', '8', '9', '0'] }
+
+// Reserve seats before filling vacancies. Parser order can vary between rounds.
+export function numberRounds(rounds) {
+  const seats = { CT: [], T: [] }
+  return rounds.map((round) => {
+    const players = []
+    for (const team of [3, 2]) {
+      const side = team === 3 ? 'CT' : 'T'
+      const roster = round.players.filter((p) => p.team === team)
+      const lineup = seats[side].map((id) => roster.find((p) => p.id === id))
+      for (const player of roster) {
+        if (lineup.includes(player)) continue
+        const vacancy = lineup.indexOf(undefined)
+        if (vacancy < 0) lineup.push(player)
+        else lineup[vacancy] = player
+      }
+      seats[side] = lineup.map((p) => p?.id)
+      lineup.forEach((player, i) => {
+        if (!player) return
+        const slot = demoNumbers[side][i] ?? String(11 + player.id)
+        players.push({ ...player, slot })
+      })
+    }
+    return { ...round, players }
+  })
+}
 
 // Rebuild the visible portion from the playhead so seeking backwards never
 // reveals the rest of the throw. Start a new subpath after each floor change.

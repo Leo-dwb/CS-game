@@ -113,6 +113,12 @@ export function keepEquipment(saved = [], fallback) {
   const gear = loadout.map((_, i) => ({ ...(saved[i]?.gear ?? fallback?.gear[i] ?? emptyGear()) }))
   return { kit: loadout[0], loadout, gear, payers: undefined }
 }
+export const pistolBuy = () => ({
+  kit: 0,
+  loadout: Array(5).fill(0),
+  gear: Array.from({ length: 5 }, () => ({ ...emptyGear(), armor: 1 })),
+  payers: undefined,
+})
 // Recommendations are explicit purchases, subject to the same budget check.
 export function recommendedBuy(balances, attack, saved = []) {
   const loadout = [],
@@ -155,5 +161,7 @@ export const cards = [
   { id: 'hold', label: '架枪', info: '就地防守，提高命中' },
   { id: 'back', label: '回防', info: '回到包点或己方出生地' },
 ]
+export const cardAllowed = (id, attack) =>
+  cards.some((card) => card.id === id) && (attack || !['quiet', 'rush', 'M'].includes(id))
 export const sideName = { T: '进攻', C: '防守' }
 export const orderName = { quiet: '静步', rush: '提速', hold: '架枪', normal: '推进' }

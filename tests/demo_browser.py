@@ -43,27 +43,25 @@ with sync_playwright() as pw:
         i=len(names)
         names.append(name)
         players.insert(-1,dict(id=i,team=team,samples=[[0,300+40*i,250+45*i,0,0,hp,gun,bag,cash,hp,True,k,d]]))
-    # Exercise demoparser2 names for guns, both default knives and special knives.
-    guns = [
-        'Desert Eagle','Dual Berettas','Five-SeveN','Glock-18','AK-47','AUG','AWP','FAMAS','G3SG1',
-        'Galil AR','M249','M4A4','MAC-10','P90','MP5-SD','UMP-45','XM1014','PP-Bizon','MAG-7',
-        'Negev','Sawed-Off','Tec-9','Zeus x27','P2000','MP7','MP9','Nova','P250','SCAR-20',
-        'SG 553','SSG 08','M4A1-S','USP-S','CZ75-Auto','R8 Revolver',
+    for player in players:
+        for sample in player['samples']:
+            sample.extend([None]*(13-len(sample)))
+            sample.append(player['samples'][0][6] if sample[5] else None)
+    for tick, fallback in [(7, 'Glock-18'), (8, 'knife_t')]:
+        sample = players[0]['samples'][1].copy()
+        sample[0], sample[13] = tick, None
+        sample.append(fallback)
+        players[0]['samples'].insert(tick-5, sample)
+    weapons = [
+        'AK-47','AUG','AWP','FAMAS','G3SG1','Galil AR','M249','M4A4','MAC-10','P90','MP5-SD',
+        'UMP-45','XM1014','PP-Bizon','MAG-7','Negev','Sawed-Off','MP7','MP9','Nova','SCAR-20',
+        'SG 553','SSG 08','M4A1-S',
     ]
-    knives = [
-        'knife','knife_t','Bayonet','Classic Knife','Flip Knife','Gut Knife','Karambit','M9 Bayonet',
-        'Huntsman Knife','Falchion Knife','Bowie Knife','Butterfly Knife','Shadow Daggers','Paracord Knife',
-        'Survival Knife','Ursus Knife','Navaja Knife','Nomad Knife','Stiletto Knife','Talon Knife',
-        'Skeleton Knife','Kukri Knife',
-    ]
-    items = ['High Explosive Grenade','Flashbang','Smoke Grenade','Incendiary Grenade','Molotov',
-             'Decoy Grenade','C4 Explosive']
-    weapons=guns+knives+items
     for i,gun in enumerate(weapons):
         player=players[i%10]
         sample=player['samples'][0].copy()
-        sample[0],sample[6]=400+(i//10)*32,gun
-        if gun=='Decoy Grenade':
+        sample[0],sample[6],sample[13]=400+(i//10)*32,'knife',gun
+        if i==0:
             sample[7]=['decoy']
         player['samples'].append(sample)
     replay = dict(map='Mirage',names=names,rounds=[dict(start=0,end=640,winner=2,events=[],players=players,areas=effects,throws=throws)])
@@ -77,40 +75,55 @@ with sync_playwright() as pw:
     assert radar.locator('[data-effect="smoke"] circle').count()==1
     assert radar.locator('[data-effect="fire"] polygon').count()==1
     roster=page.locator('.demo-roster button')
-    assert roster.first.locator('.demo-slot').inner_text()=='1'
-    assert roster.first.locator('.demo-kd span').all_inner_texts()==['4','1']
-    assert roster.first.locator('img.demo-weapon').get_attribute('alt')=='AK-47'
+    assert roster.locator('.demo-slot').all_inner_texts()==list('1234567890')
+    assert radar.locator('[data-slot] text').all_text_contents()==list('1234567890')
+    assert all(name not in radar.text_content() for name in names)
+    t6,ct5=roster.nth(5),roster.nth(4)
+    assert t6.locator('.demo-nickname').inner_text()==names[0]
+    assert t6.locator('.demo-kd span').all_inner_texts()==['4','1']
+    assert t6.locator('img.demo-weapon').get_attribute('alt')=='AK-47'
     for w,h in [(1440,900),(1280,720),(320,600)]:
         page.set_viewport_size({'width':w,'height':h})
         page.wait_for_timeout(120)
         page.locator('.demo-roster').screenshot(path=folder/f'roster-cn-{w}.png')
         assert roster.evaluate_all("""rows=>{
-          const text=rows[0].querySelector('.demo-nickname')
-          const gun=rows[0].querySelector('.demo-weapon').getBoundingClientRect()
-          const other=rows[1].querySelector('.demo-weapon').getBoundingClientRect()
+          const text=rows[5].querySelector('.demo-nickname')
+          const gun=rows[5].querySelector('.demo-weapon').getBoundingClientRect()
+          const other=rows[6].querySelector('.demo-weapon').getBoundingClientRect()
           return text.scrollWidth>text.clientWidth && getComputedStyle(text).textOverflow==='ellipsis'
             && text.title===text.textContent && text.getBoundingClientRect().right<gun.left
             && gun.width===other.width && gun.height===other.height && gun.top<text.getBoundingClientRect().bottom
         }""")
     page.set_viewport_size({'width':1440,'height':900})
-    assert roster.first.locator('.demo-cash').inner_text()=='$0'
-    assert roster.last.locator('.demo-cash').inner_text()=='$16,000'
-    assert roster.first.locator('.demo-armor[data-helmet=true]').inner_text()=='100'
-    assert roster.last.locator('.demo-armor[data-helmet=false]').inner_text()=='89'
-    assert roster.first.get_by_role('img',name='闪光弹 × 2',exact=True).inner_text()=='×2'
-    assert roster.first.locator('[data-item=c4]').count()==1
-    assert roster.last.locator('[data-item=kit]').count()==1
+    assert t6.locator('.demo-cash').inner_text()=='$0'
+    assert ct5.locator('.demo-cash').inner_text()=='$16,000'
+    assert t6.locator('.demo-armor[data-helmet=true]').inner_text()=='100'
+    assert ct5.locator('.demo-armor[data-helmet=false]').inner_text()=='89'
+    assert t6.get_by_role('img',name='闪光弹 × 2',exact=True).inner_text()=='×2'
+    assert t6.locator('[data-item=c4]').count()==1
+    assert ct5.locator('[data-item=kit]').count()==1
     slider=page.get_by_label('回合进度')
+    for i,key in enumerate('1234567890'):
+        page.keyboard.press(key)
+        assert roster.nth(i).get_attribute('aria-pressed')=='true'
+        assert radar.locator(f'[data-slot="{key}"] circle[stroke=white]').count()==1
+    page.keyboard.press('0')
+    assert page.locator('.demo-roster button[aria-pressed=true]').count()==0
     slider.fill('12')
-    assert roster.first.locator('.demo-cash').inner_text()=='$300'
-    assert roster.first.locator('.demo-armor').count()==0
-    assert roster.first.locator('.demo-inventory').count()==0
+    assert radar.locator('[data-slot] text').all_text_contents()==list('123457890')
+    assert roster.locator('.demo-slot').all_inner_texts()==list('1234567890')
+    assert t6.locator('.demo-cash').inner_text()=='$300'
+    assert t6.locator('.demo-armor').count()==0
+    assert t6.locator('.demo-inventory').count()==0
+    for tick, weapon in [('7', 'Glock-18'), ('8', 'knife_t')]:
+        slider.fill(tick)
+        expect(t6.locator('img.demo-weapon')).to_have_attribute('alt', weapon)
     slider.fill('6')
-    assert roster.first.locator('.demo-armor').inner_text()=='62'
-    assert roster.first.locator('img.demo-weapon').get_attribute('alt')=='Smoke Grenade'
-    assert roster.first.locator('.demo-kd span').all_inner_texts()==['5','1']
-    assert roster.first.get_by_role('img',name='闪光弹',exact=True).is_visible()
-    assert roster.last.locator('.demo-inventory').inner_text()=='无道具'
+    assert t6.locator('.demo-armor').inner_text()=='62'
+    assert t6.locator('img.demo-weapon').get_attribute('alt')=='AK-47'
+    assert t6.locator('.demo-kd span').all_inner_texts()==['5','1']
+    assert t6.get_by_role('img',name='闪光弹',exact=True).is_visible()
+    assert ct5.locator('.demo-inventory').inner_text()=='无道具'
     assert float(radar.locator('[data-throw="flash"] circle').get_attribute('cx'))==217.5
     toggle=page.get_by_role('button',name='投掷轨迹')
     toggle.click()
@@ -124,6 +137,9 @@ with sync_playwright() as pw:
     canvas.wait_for(timeout=5000)
     assert canvas.locator('[data-marker=T]').count()==5
     assert canvas.locator('[data-marker=CT]').count()==5
+    for team,nums in [('CT','12345'),('T','67890')]:
+        assert canvas.locator(f'[data-marker={team}] > text:first-of-type').all_text_contents()==list(nums)
+    assert all(name not in canvas.text_content() for name in names)
     first=canvas.locator('[data-marker=T]').first
     assert 'translate(510 440)' in first.get_attribute('transform')
     assert '21 HP' in first.locator('title').text_content()
@@ -154,7 +170,7 @@ with sync_playwright() as pw:
     assert radar.locator('[data-effect]').count()==3
     models={}
     inventory={}
-    for tick in range(400,600,32):
+    for tick in range(400,480,32):
         slider.fill(str(tick))
         models.update(roster.locator('img.demo-weapon').evaluate_all("""async imgs=>{
             await Promise.all(imgs.map(img=>img.decode()))
@@ -165,11 +181,8 @@ with sync_playwright() as pw:
             await img.decode()
             return [slot.dataset.item,img.src]
         }))"""))
-        if tick==528:
-            page.locator('.demo-roster').screenshot(path=folder/'roster-knives.png')
     assert set(models)==set(weapons) and len(set(models.values()))==len(weapons), models
     assert len(set(inventory.values()))==8
-    assert all(models[item] in inventory.values() for item in items)
     print('PASS distinct weapon thumbnails',len(models))
     page.get_by_text('关闭录像').click()
     if os.getenv('MP_DEMO'):
@@ -182,6 +195,11 @@ with sync_playwright() as pw:
         assert page.locator('.demo-roster [data-item]').count()>0
         if page.locator('.demo-bar option').count()>=3:
             page.get_by_label('选择回合').select_option('2')
+            assert roster.locator('img.demo-weapon').count()>0
+            page.get_by_label('回合进度').focus()
+            page.keyboard.press('6')
+            page.screenshot(path=folder/'demo-highlight.png')
+            page.keyboard.press('6')
             page.locator('.demo-roster').screenshot(path=folder/'demo-inventory.png')
             page.screenshot(path=folder/'demo-economy.png')
             page.get_by_label('选择回合').select_option('0')

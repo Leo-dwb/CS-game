@@ -2,10 +2,46 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { decodeDemo, grenadeTracks, project, splitRounds } from '../server/replay.js'
-import { position, throwTrail } from '../shared/demo.js'
+import { numberRounds, position, throwTrail } from '../shared/demo.js'
+import { boardLayout } from '../client/board-layout.js'
 import { arenas } from '../shared/arenas.js'
 import { areaRadius } from '../shared/overview.js'
 import { importDemo } from '../server/demo.js'
+
+test('demo numbers follow sides, keep seats on reorder and migrate saved snapshots', () => {
+  const players = Array.from({ length: 10 }, (_, id) => ({ id, team: id < 5 ? 3 : 2 }))
+  const rounds = numberRounds([
+    { players },
+    { players: [...players].reverse().filter((p) => p.id !== 2) },
+    { players: players.map((p) => ({ ...p, team: 5 - p.team })) },
+  ])
+  assert.deepEqual(
+    rounds[0].players.map((p) => p.slot),
+    [...'1234567890'],
+  )
+  assert.deepEqual(
+    rounds[1].players.map((p) => p.slot),
+    [...'124567890'],
+  )
+  assert.equal(rounds[1].players.at(-1).id, 9)
+  assert.equal(rounds[2].players.find((p) => p.id === 4).slot, '0')
+  assert.equal(rounds[2].players.find((p) => p.id === 5).slot, '1')
+  const saved = {
+    map: 'Mirage',
+    floor: 0,
+    layout: 2,
+    snapshot: 'R1',
+    items: [
+      { tool: 'CT', text: 'C2' },
+      { tool: 'T', text: 'T5' },
+      { tool: 'text', text: 'T5' },
+    ],
+  }
+  assert.deepEqual(
+    boardLayout(saved).items.map((item) => item.text),
+    ['2', '0', 'T5'],
+  )
+})
 
 test('all radar projections agree with the reference overviews, including the Nuke boundary', () => {
   for (const map of arenas) {
@@ -40,6 +76,8 @@ test('position interpolates the short yaw arc but never blends floors, hit point
     yaw: 180,
     hp: 100,
     weapon: 'AK',
+    primary: null,
+    fallbackWeapon: null,
     inventory: null,
     cash: null,
     armor: null,
@@ -186,7 +224,12 @@ test('inventory follows pickups and releases, keeps the second flash and clears 
         health: ticks.map(() => 80),
         is_alive: ticks.map((t) => t < 132),
         active_weapon_name: ticks.map(() => 'USP-S'),
-        inventory_as_ids: ticks.map((t) => (t < 110 ? [61, 43, 43, 45] : [61, 43, 45])),
+        inventory_as_ids: ticks.map((t) => {
+          if (t < 110) return [42, 61, 43, 43, 45, 60]
+          if (t < 120) return [42, 61, 43, 45]
+          if (t < 125) return [42, 43, 45]
+          return [42, 61, 7, 43, 45]
+        }),
         has_defuser: ticks.map(() => true),
         balance: ticks.map((t) => (t < 103 ? 650 : 0)),
         armor_value: ticks.map((t) => (t < 113 ? 100 : 68)),
@@ -198,6 +241,13 @@ test('inventory follows pickups and releases, keeps the second flash and clears 
   }
   const samples = decodeDemo(parser, Buffer.alloc(0)).rounds[0].players[0].samples
   const bag = (tick) => position(samples, tick).inventory
+  assert.equal(position(samples, 103).primary, 'M4A1-S')
+  assert.equal(position(samples, 110).primary, null)
+  assert.equal(position(samples, 110).fallbackWeapon, 'USP-S')
+  assert.equal(position(samples, 120).fallbackWeapon, 'knife')
+  assert.equal(position(samples, 125).primary, 'AK-47')
+  assert.equal(position(samples, 132).primary, null)
+  assert.equal(position(samples, 132).fallbackWeapon, null)
   assert.equal(position(samples, 103).cash, 0)
   assert.equal(position(samples, 113).armor, 68)
   assert.equal(position(samples, 113).helmet, false)

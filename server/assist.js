@@ -112,7 +112,11 @@ export function reliefPath(s, u, c) {
   const path = [start]
   for (let i = 0; i < waypoints.length - 1;) {
     let j = waypoints.length - 1
-    while (j > i + 1 && (!walkableLine(grid, waypoints[i], waypoints[j])||crossesFire(s,waypoints[i],waypoints[j]))) j--
+    while (
+      j > i + 1 &&
+      (!walkableLine(grid, waypoints[i], waypoints[j]) || crossesFire(s, waypoints[i], waypoints[j]))
+    )
+      j--
     path.push(waypoints[j])
     i = j
   }
@@ -128,6 +132,7 @@ function free(s, u, c) {
     u.delay > 0 ||
     u.manualUntil > s.time ||
     u.joining ||
+    (u.mapControl && u.post && !u.path.length) ||
     u.returnPoint ||
     u.waiting ||
     u.stage?.remaining === 0 ||
@@ -215,7 +220,7 @@ export function rejoin(s, u, step) {
   const limit = Math.min(map.costs[u.at + to] - 1, u.travel + 205)
   for (let d = limit; d > u.travel + 6; d -= 6) {
     const p = trackPosition(map, u.at, to, u.lane, d)
-    if (dist(p, u) > step || !walkableLine(grid, u, p)||crossesFire(s,u,p)) continue
+    if (dist(p, u) > step || !walkableLine(grid, u, p) || crossesFire(s, u, p)) continue
     if (s.units.some((v) => v !== u && v.team === u.team && v.hp && v.f === u.f && dist(v, p) < 28)) continue
     walkTo(u, p, step)
     u.travel = d
@@ -227,7 +232,7 @@ export function rejoin(s, u, step) {
 export function advanceAid(s, u, target, dt) {
   const a = u.aid
   if (!a || u.mode === 'hold') return false
-  if (!a.back && (burning(s, a.path[a.index])||crossesFire(s,u,a.path[a.index]))) cancelAid(u)
+  if (!a.back && (burning(s, a.path[a.index]) || crossesFire(s, u, a.path[a.index]))) cancelAid(u)
   if (a.back) {
     const step = dt * u.speed * 1.35
     if (rejoin(s, u, step) || (walkTo(u, a.path[a.index], step) && --a.index < 0)) {

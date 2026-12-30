@@ -17,12 +17,13 @@ export function burning(s, p) {
 
 // Smoothing a route must not turn a safe detour into a run through fire.
 export function crossesFire(s, a, b) {
-  return s.fx.some(e=>{
-    if(e.kind!=='flame'||e.life<=0||e.f!==a.f||e.team===a.team)return false
-    const dx=b.x-a.x,dy=b.y-a.y
-    const t=Math.max(0,Math.min(1,((e.x-a.x)*dx+(e.y-a.y)*dy)/(dx*dx+dy*dy||1)))
-    const p={x:a.x+t*dx,y:a.y+t*dy}
-    return dist(p,e)<e.radius&&clearLine(terrain(byMap[s.map].slug,a.f),e,p)
+  return s.fx.some((e) => {
+    if (e.kind !== 'flame' || e.life <= 0 || e.f !== a.f || e.team === a.team) return false
+    const dx = b.x - a.x,
+      dy = b.y - a.y
+    const t = Math.max(0, Math.min(1, ((e.x - a.x) * dx + (e.y - a.y) * dy) / (dx * dx + dy * dy || 1)))
+    const p = { x: a.x + t * dx, y: a.y + t * dy }
+    return dist(p, e) < e.radius && clearLine(terrain(byMap[s.map].slug, a.f), e, p)
   })
 }
 

@@ -231,7 +231,7 @@ export function BPImage({ result }) {
     </Btn>
   )
 }
-export function BPRoom({ room, send }) {
+export function BPRoom({ room, send, game = false, onStart }) {
   const { state: s, role, code } = room,
     { enter, remember, notice } = useApp()
   const screen = role === 'screen',
@@ -254,7 +254,7 @@ export function BPRoom({ room, send }) {
   }, [])
   useEffect(() => {
     confirm(null)
-    if (finished && saved.current !== s.version && !watch) {
+    if (!game && finished && saved.current !== s.version && !watch) {
       saved.current = s.version
       remember({
         id: 'bp-' + code,
@@ -369,7 +369,7 @@ export function BPRoom({ room, send }) {
         </>
       ) : (
         <Panel className="stack">
-          <Section right={<BPImage result={result} />}>对阵结果</Section>
+          <Section right={!game && <BPImage result={result} />}>对阵结果</Section>
           {picks.map((p, i) => (
             <div className="result-line" key={p.map}>
               <MapPic map={p.map} />
@@ -390,7 +390,7 @@ export function BPRoom({ room, send }) {
                   </>
                 )}
               </span>
-              {!watch && (
+              {!watch && !game && (
                 <div className="row wrap">
                   {(local ? ['A', 'B'] : [role]).map((k) => (
                     <Btn className={'side-' + k} key={k} onClick={() => board(k, p.map)}>
@@ -402,7 +402,17 @@ export function BPRoom({ room, send }) {
               )}
             </div>
           ))}
-          {!watch && <Btn onClick={() => go('bp')}>再开一局</Btn>}
+          {game ? (
+            role === 'A' ? (
+              <Start disabled={!!s.undo || !room.online.includes('B')} onClick={onStart}>
+                开始第一张图
+              </Start>
+            ) : (
+              <p className="hint">等待房主开始第一张图</p>
+            )
+          ) : (
+            !watch && <Btn onClick={() => go('bp')}>再开一局</Btn>
+          )}
         </Panel>
       )}
       <Panel className="stack">
@@ -452,10 +462,10 @@ export function BPRoom({ room, send }) {
   )
   return (
     <Page
-      type="bp"
-      back="bp"
-      title={screen ? '赛点 · 对阵大屏' : '地图 BP'}
-      sub={watch ? '只读观众' : methods[s.mode][1]}
+      type={game ? 'game' : 'bp'}
+      back={game ? 'game' : 'bp'}
+      title={game ? '好友对战 · 地图 BP' : screen ? '赛点 · 对阵大屏' : '地图 BP'}
+      sub={game ? 'BO' + s.bo + ' · 禁图、选图与首发阵营' : watch ? '只读观众' : methods[s.mode][1]}
       actions={
         <>
           {!local && <Share room={room} auto={invitation.current} />}

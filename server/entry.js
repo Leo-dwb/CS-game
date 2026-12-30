@@ -1,25 +1,27 @@
 import { byMap, dist } from '../shared/maps.js'
-import { track, trackPosition } from '../shared/tracks.js'
-import { clearLine,terrain } from './terrain.js'
+import { columnGap, track, trackPosition } from '../shared/tracks.js'
+import { clearLine, terrain } from './terrain.js'
 import { speedFor } from '../shared/tactics.js'
 
 // While a split forms up, the first player watches the entrance. Support
 // players periodically check an exposed side of the corridor, using only
 // the map. Actual contact takes priority over this idle look direction.
-export function watchApproach(s,u) {
-  const next=u.path[0]
-  if(!next||u.blind||u.mode==='hold')return
-  const map=byMap[s.map], grid=terrain(map.slug,u.f)
-  const style=u.style??.5
-  const checkSide=Math.floor((s.time+style*3)/(1.6+style))%2 && u.lane
-  for(const range of [75,46,22,9]){
-    const ahead=trackPosition(map,u.at,next,u.lane,u.travel+range)
-    const dx=ahead.x-u.x,dy=ahead.y-u.y
-    if(dx*dx+dy*dy<1)continue
-    const side=checkSide?Math.sign(u.lane)*.65:0
-    const aim={x:ahead.x-dy*side,y:ahead.y+dx*side}
-    if(clearLine(grid,u,aim)){
-      u.angle=Math.atan2(aim.y-u.y,aim.x-u.x)
+export function watchApproach(s, u) {
+  const next = u.path[0]
+  if (!next || u.blind || u.mode === 'hold') return
+  const map = byMap[s.map],
+    grid = terrain(map.slug, u.f)
+  const style = u.style ?? 0.5
+  const checkSide = Math.floor((s.time + style * 3) / (1.6 + style)) % 2 && u.lane
+  for (const range of [75, 46, 22, 9]) {
+    const ahead = trackPosition(map, u.at, next, u.lane, u.travel + range)
+    const dx = ahead.x - u.x,
+      dy = ahead.y - u.y
+    if (dx * dx + dy * dy < 1) continue
+    const side = checkSide ? Math.sign(u.lane) * 0.65 : 0
+    const aim = { x: ahead.x - dy * side, y: ahead.y + dx * side }
+    if (clearLine(grid, u, aim)) {
+      u.angle = Math.atan2(aim.y - u.y, aim.x - u.x)
       return
     }
   }
@@ -100,10 +102,10 @@ export function coordinateEntry(s, notify) {
   for (const u of wave) {
     const lead = leads[u.group]
     const shared = wave.some((v) => v.group !== u.group && v.at === u.at && v.path[0] === u.path[0])
-    if(!shared && u.stage?.remaining>0 && !u.joining && slow-lead>120){
-      const time=u.stage.release-s.time-4.5
-      const walk=u.stage.remaining*1.12/speedFor(u.mode,u.speed)
-      if(time>walk+1)u.syncPace=Math.max(.57,walk/time)
+    if (!shared && u.stage?.remaining > 0 && !u.joining && slow - lead > 120) {
+      const time = u.stage.release - s.time - 4.5
+      const walk = (u.stage.remaining * 1.12) / speedFor(u.mode, u.speed)
+      if (time > walk + 1) u.syncPace = Math.max(0.57, walk / time)
     }
     if (!shared && !u.stage && lead > 128 && slow - lead > 65 && s.clock > 9)
       u.syncPace = Math.max(0.35, (lead - 95) / (slow - 150))
@@ -118,12 +120,24 @@ export function coordinateEntry(s, notify) {
     team.sync = null
     return
   }
-  for (const group of new Set(atGate.map(u=>u.group))) {
-    const column=wave.filter(u=>u.group===group&&!u.stage&&!u.joining)
-      .map(u=>({u,left:remaining(map,u)-u.entryOffset})).sort((a,b)=>a.left-b.left)
-    for(const [rank,{u,left}] of column.entries()){
-      const ahead=column[rank-1]?.u
-      if(left>105+rank*59&&(!ahead?.waiting||ahead.f!==u.f||dist(ahead,u)>56))continue
+  for (const group of new Set(atGate.map((u) => u.group))) {
+    const column = wave
+      .filter((u) => u.group === group && !u.stage && !u.joining)
+      .map((u) => ({ u, left: remaining(map, u) - u.entryOffset }))
+      .sort((a, b) => a.left - b.left)
+    for (const [rank, { u, left }] of column.entries()) {
+      const ahead = column[rank - 1]?.u
+      // Parallel lanes can be wide apart at the same progress. A player
+      // already at the column gap should cover the angle while waiting.
+      const formedUp =
+        ahead?.waiting &&
+        ahead.f === u.f &&
+        (dist(ahead, u) <= 56 ||
+          (ahead.at === u.at &&
+            ahead.path[0] === u.path[0] &&
+            ahead.travel >= u.travel &&
+            ahead.travel - u.travel <= columnGap + 3))
+      if (left > 105 + rank * 59 && !formedUp) continue
       u.waiting = true
     }
   }

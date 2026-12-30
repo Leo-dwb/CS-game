@@ -249,6 +249,7 @@ function TeamRoster({ team, players, names, focus, choose, map }) {
       </h3>
       {players.map(({ id, pos, slot }) => {
         const live = pos?.hp > 0
+        const weapon = pos?.primary ?? pos?.fallbackWeapon
         const status = pos ? '阵亡' : '无数据'
         return (
           <button
@@ -284,7 +285,7 @@ function TeamRoster({ team, players, names, focus, choose, map }) {
             <span className="demo-cash" title="当前现金">
               {money(pos?.cash)}
             </span>
-            {live && <WeaponIcon name={pos.weapon} />}
+            {live && weapon && <WeaponIcon name={weapon} />}
             <span className="demo-supply">{live && <Inventory items={pos.inventory} />}</span>
           </button>
         )
@@ -413,7 +414,11 @@ function Replay({ demo }) {
         document.querySelector('dialog[open]')
       )
         return
-      if (e.code === 'Space') toggle()
+      if (/^[0-9]$/.test(e.key)) {
+        const player = players.find((p) => p.slot === e.key)
+        if (!player) return
+        if (!e.repeat) choose(player.id)
+      } else if (e.code === 'Space') toggle()
       else if (!overview && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))
         seek(clamp(tick + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 5 : 1) * tickRate))
       else return
@@ -669,7 +674,7 @@ function Replay({ demo }) {
         </div>
       </aside>
       <small className="demo-help">
-        点击选手查看全场阵亡　·　空格 播放 / 暂停　← → 前后 1 秒　·　补枪按队友在 5 秒内击杀对方枪手统计
+        数字键 0–9 高亮 / 取消　·　点击选手查看全场阵亡　·　空格 播放 / 暂停　← → 前后 1 秒　·　补枪按队友在 5 秒内击杀对方枪手统计
         {!focused && focus != null ? '　·　所选选手本回合未出场' : ''}
       </small>
     </div>
@@ -819,7 +824,7 @@ function Radar({ map, players, tick, floor, focus, deaths, effects, bomb, throws
             </title>
             {selected && <circle r="26" fill="none" stroke="white" strokeWidth="4" />}
             <path
-              d="M12 -10 L39 0 L12 10 Z"
+              d="M14 -8 L29 0 L14 8 Z"
               transform={'rotate(' + -pos.yaw + ')'}
               fill={color(team)}
               stroke="#0a1321"

@@ -68,7 +68,7 @@ export function position(samples, tick) {
   const a = samples[lo - 1],
     b = samples[lo]
   if (!a || tick - a[0] > sampleStep * 2) return null
-  const [time, x, y, floor, yaw, hp, weapon, inventory, cash, armor, helmet, kills, deaths] = a
+  const [time, x, y, floor, yaw, hp, weapon, inventory, cash, armor, helmet, kills, deaths, primary, fallbackWeapon] = a
   const mix = b && hp && floor === b[3] && b[0] - time <= sampleStep * 2 ? (tick - time) / (b[0] - time) : 0
   return {
     x: mix ? x + (b[1] - x) * mix : x,
@@ -77,6 +77,8 @@ export function position(samples, tick) {
     floor,
     hp,
     weapon,
+    primary: primary ?? null,
+    fallbackWeapon: fallbackWeapon ?? null,
     inventory: hp ? (inventory ?? null) : [],
     cash: cash ?? null,
     armor: hp ? (armor ?? null) : 0,

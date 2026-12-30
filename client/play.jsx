@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import {
   cards,
+  cardAllowed,
   kits,
   orderName,
   loadoutFor,
@@ -46,7 +47,21 @@ import {
   bombSeconds,
 } from '../shared/cards.js'
 import { maps, byMap } from '../shared/maps.js'
-import { tempos, choices, playInfo, presetPlan, timing, mirageMidSplit } from '../shared/tactics.js'
+import {
+  tempos,
+  choices,
+  playInfo,
+  presetPlan,
+  timing,
+  mirageMidSplit,
+  controlPreset,
+  controlGroups,
+  ctDefault,
+  ctPressA,
+  ctPreset,
+  ctGroups,
+  pressEntries,
+} from '../shared/tactics.js'
 import {
   Page,
   Intro,
@@ -64,6 +79,8 @@ import {
   go,
 } from './ui.jsx'
 import { Plane, markerScale, MapCredit, utilityLayers } from './radar.jsx'
+import { BPRoom } from './bp.jsx'
+import { bpView } from '../shared/bp.js'
 const icons = [Flag, Target, Flag, Flame, Footprints, Wind, Shield, RotateCcw]
 const colors = { T: '#ffcf45', CT: '#54bfff' }
 const faction = (s, team) => (s.attack === team ? 'T' : 'CT')
@@ -73,7 +90,10 @@ export function GameSetup({ arg }) {
   const { create } = useApp()
   const [map, choose] = useState(maps[arg]?.id || 'Mirage'),
     [bot, vs] = useState(true),
-    [goal, target] = useState(7)
+    [goal, target] = useState(7),
+    [openingSide, chooseSide] = useState('T'),
+    [bo, chooseSeries] = useState(1),
+    [first, chooseFirst] = useState('A')
   return (
     <Page type="game" sub="5v5 · 实时战术卡指挥">
       <div className="setup">
@@ -100,7 +120,7 @@ export function GameSetup({ arg }) {
               ]}
             />
           </Field>
-          <Field label="赛制">
+          <Field label="单图回合数">
             <Seg
               value={goal}
               onChange={target}
@@ -110,9 +130,50 @@ export function GameSetup({ arg }) {
               ]}
             />
           </Field>
-          <Section>选择推演地图</Section>
-          <MapList value={map} onChange={choose} />
-          <Start onClick={() => create('game', { map, goal, bot })}>
+          {bot ? (
+            <>
+              <Field label="首发阵营">
+                <Seg
+                  value={openingSide}
+                  onChange={chooseSide}
+                  items={[
+                    ['T', 'T 开局'],
+                    ['CT', 'CT 开局'],
+                  ]}
+                />
+              </Field>
+              <Section>选择推演地图</Section>
+              <MapList value={map} onChange={choose} />
+            </>
+          ) : (
+            <>
+              <Field label="系列赛">
+                <Seg
+                  value={bo}
+                  onChange={chooseSeries}
+                  items={[
+                    [1, 'BO1'],
+                    [3, 'BO3'],
+                    [5, 'BO5'],
+                  ]}
+                />
+              </Field>
+              <Field label="BP 先手">
+                <Seg
+                  value={first}
+                  onChange={chooseFirst}
+                  items={[
+                    ['A', '我方'],
+                    ['B', '对手'],
+                    ['random', '抽签'],
+                  ]}
+                />
+              </Field>
+            </>
+          )}
+          <Start
+            onClick={() => create('game', bot ? { map, goal, bot, openingSide } : { goal, bot, bo, first })}
+          >
             {bot ? '开始部署' : '创建好友对局'}
           </Start>
         </Panel>
@@ -450,35 +511,46 @@ function Deployment({ s, room, send }) {
   const attack = s.attack === room.role
   const side = attack ? 'T' : 'C',
     map = byMap[s.map]
-  const [draft, set] = useState(() =>
-    s.team.plan.tempo || s.team.ready ? s.team.plan : presetPlan(side, undefined, undefined, s.team.plan.kit),
-  )
+  const [draft, set] = useState(() => {
+    const existing = s.team.plan
+    if (s.team.ready || (attack ? existing.tempo : ctPreset(existing.preset))) return existing
+    return { ...existing, ...presetPlan(side, undefined, undefined, existing.kit), auto: existing.auto }
+  })
   const plan = s.team.ready ? s.team.plan : draft
   const manual = !plan.preset
+  const control = plan.preset === controlPreset
+  const defense = ctPreset(plan.preset)
+  const pressure = plan.preset === ctPressA
+  const entries = pressEntries(map)
+  const openingEntry = plan.pressEntry ?? entries[0].key
   const funds = balancesFor(s.team)
   const overspent = shoppingList(plan, attack, s.team.saved).flatMap((cost, i) =>
     cost > funds[i] ? [room.role + (i + 1)] : [],
   )
   const tactics = timing(map, side, plan)
-  const tempo = tempos.find((t) => t.id === plan.tempo)
+  const tempo = attack ? tempos.find((t) => t.id === plan.tempo) : undefined
   const tactic = playInfo(side, plan.preset)
   function choosePreset(id) {
     set({
-      ...presetPlan(side, id, plan.tempo, plan.kit),
+      ...presetPlan(side, id, id === controlPreset ? 'control' : plan.tempo, plan.kit),
       auto: plan.auto ?? true,
       loadout: plan.loadout,
       gear: plan.gear,
       payers: plan.payers,
       entry: mirageMidSplit(map, side, id) ? plan.entry : undefined,
+      ...(id === ctPressA ? { pressEntry: openingEntry } : {}),
     })
   }
   function custom() {
     if (manual) return choosePreset()
+    const customBase = control ? presetPlan(side, '32B', plan.tempo, plan.kit) : plan
     set({
       ...plan,
       preset: undefined,
       entry: undefined,
-      via: tactics.routes.map((route) => route.at(-2) || ''),
+      groups: customBase.groups,
+      routes: customBase.routes,
+      via: timing(map, side, customBase).routes.map((route) => route.at(-2) || ''),
     })
   }
   const ready = s.team.ready
@@ -488,42 +560,49 @@ function Deployment({ s, room, send }) {
   return (
     <div className="setup deployment">
       <Panel className="stack playbook">
-        <Section right={<Chip good={ready}>{ready ? '已就绪' : attack ? 'T 进攻' : 'CT 防守'}</Chip>}>
-          回合节奏
-        </Section>
-        <div className="tempo-options">
-          {tempos.map(({ id, name, hint }, i) => {
-            const Icon = [ChevronsRight, Timer, Footprints][i]
-            return (
-              <button
-                key={id}
-                aria-label={name}
-                aria-pressed={id === plan.tempo}
-                disabled={ready}
-                onClick={() => set({ ...plan, tempo: id })}
-              >
-                <Icon size={22} />
-                <b>{name}</b>
-                <small>{hint}</small>
-              </button>
-            )
-          })}
-        </div>
+        {attack && (
+          <>
+            <Section right={<Chip good={ready}>{ready ? '已就绪' : 'T 进攻'}</Chip>}>回合节奏</Section>
+            <div className="tempo-options">
+              {tempos.map(({ id, name, hint }, i) => {
+                const Icon = [ChevronsRight, Timer, Footprints][i]
+                return (
+                  <button
+                    key={id}
+                    aria-label={name}
+                    aria-pressed={id === plan.tempo}
+                    disabled={ready}
+                    onClick={() => set({ ...plan, tempo: id })}
+                  >
+                    <Icon size={22} />
+                    <b>{name}</b>
+                    <small>{hint}</small>
+                  </button>
+                )
+              })}
+            </div>
+          </>
+        )}
         <Section
           right={
-            <button className="custom-plan" disabled={ready} onClick={custom}>
-              <SlidersHorizontal size={14} />
-              {manual ? '返回预设' : '自定义分组'}
-            </button>
+            attack ? (
+              <button className="custom-plan" disabled={ready} onClick={custom}>
+                <SlidersHorizontal size={14} />
+                {manual ? '返回预设' : '自定义分组'}
+              </button>
+            ) : (
+              <Chip good={ready}>{ready ? '已就绪' : 'CT 防守'}</Chip>
+            )
           }
         >
           {attack ? '进攻打法' : '防区分配'}
         </Section>
-        {!manual ? (
+        {!manual || !attack ? (
           <div className={'play-options ' + (attack ? 'attack' : 'defense')}>
             {choices(side).map((choice) => (
               <button
                 key={choice.id}
+                className={choice.id === controlPreset ? 'control-play' : undefined}
                 disabled={ready}
                 aria-pressed={plan.preset === choice.id}
                 onClick={() => choosePreset(choice.id)}
@@ -586,6 +665,21 @@ function Deployment({ s, room, send }) {
             ))}
           </>
         )}
+        {pressure && (
+          <div className="mirage-entry">
+            <b>前压入口</b>
+            {entries.map(({ key, label }) => (
+              <button
+                key={key}
+                disabled={ready}
+                aria-pressed={openingEntry === key}
+                onClick={() => set({ ...plan, pressEntry: key })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
         {mirageMidSplit(map, side, plan.preset) && (
           <div className="mirage-entry">
             <b>2 组入口</b>
@@ -608,7 +702,7 @@ function Deployment({ s, room, send }) {
               n > 0 && (
                 <div key={i} data-group={i}>
                   <strong>
-                    {i + 1} 组 · {n} 人
+                    {control ? controlGroups[i] : defense ? ctGroups[i] : i + 1 + ' 组'} · {n} 人
                   </strong>
                   <span>{keys.map((k) => map.points[k].name).join(' → ')}</span>
                 </div>
@@ -648,9 +742,13 @@ function Deployment({ s, room, send }) {
           {tactics.release
             ? '开局约 ' + Math.round(tactics.release) + ' 秒后结束集结。'
             : '开局立即沿所选路线推进。'}
-          {attack
-            ? '夹击时两路在入口互等，提速卡可直接进点。1 号携带 C4。'
-            : '下包后自动回防，架枪卡可让队员留守。'}
+          {control
+            ? '中路三人，两侧各一人。占位后在附近换角度，等你决定打 A 还是 B。'
+            : attack
+              ? '夹击时两路在入口互等，提速卡可直接进点。1 号携带 C4。'
+              : pressure
+                ? 'A 组两人从所选入口前压，中路和 B 组按默认站位防守。'
+                : '默认两人守 A、一人守中、两人守 B。开局后可派 A 组两人前压。'}
         </p>
       </Panel>
     </div>
@@ -897,13 +995,38 @@ function Battlefield({ s, preview, role, group }) {
   )
 }
 export function Game({ room, send }) {
+  if (room.state.phase === 'veto') {
+    return (
+      <BPRoom
+        game
+        room={{ ...room, state: room.state.series.veto }}
+        send={(move) => send({ op: 'veto', move })}
+        onStart={() => send({ op: 'startSeries' })}
+      />
+    )
+  }
+  return <GameMatch key={room.state.match + '-' + room.state.map} room={room} send={send} />
+}
+function GameMatch({ room, send }) {
   const { state: s, role, code, paused } = room
   const { remember } = useApp()
   const [group, select] = useState(-1),
     [help, info] = useState(false)
+  const entries = pressEntries(byMap[s.map])
+  const [pressEntry, selectPressEntry] = useState(entries[0].key)
   const invited = useRef(sessionStorage.getItem('mp.show') === code)
-  const isT = role === s.attack,
-    win = s.winner === role
+  const isT = role === s.attack
+  const control = isT && s.team.plan.preset === controlPreset
+  const defense = !isT && ctPreset(s.team.plan.preset)
+  const groupLabels = control ? controlGroups : defense ? ctGroups : ['1 组', '2 组']
+  const defaultDefense = !isT && s.team.plan.preset === ctDefault
+  const canPress = s.units.filter((u) => u.team === role && u.hp && u.group === 0).length === 2
+  const waitingForSite =
+    control && s.units.some((u) => u.team === role && u.hp && u.mapControl && u.group === 0)
+  const winner = s.series ? s.series.winner : s.winner
+  const win = winner === role
+  const picks = s.series && bpView(s.series.veto).picks
+  const mapNumber = s.series && picks.findIndex((pick) => pick.map === s.map) + 1
   const active = s.units.filter((u) => u.team === role && u.hp > 0 && (group === -1 || u.group === group))
   const utility = active.reduce((n, u) => n + grenadeCount(u.gear), 0)
   const live = s.phase === 'live'
@@ -916,27 +1039,32 @@ export function Game({ room, send }) {
     sessionStorage.removeItem('mp.show')
   }, [])
   useEffect(() => {
-    if (s.phase === 'done')
+    if (s.phase === 'done' && winner)
       remember({
         type: 'game',
         id: 'game-' + code + '-' + s.match,
-        title: s.map + ' · ' + (win ? '获胜' : '落败'),
+        title: (s.series ? 'BO' + s.series.veto.bo : s.map) + ' · ' + (win ? '获胜' : '落败'),
         detail:
-          (s.bot ? '人机' : '好友') +
+          (s.series ? '好友 · BO' + s.series.veto.bo : s.bot ? '人机' : '好友') +
           ' · 抢 ' +
           s.goal +
           ' · A 队 ' +
-          s.score.A +
+          (s.series?.score ?? s.score).A +
           ' : ' +
-          s.score.B +
+          (s.series?.score ?? s.score).B +
           ' B 队',
       })
-  }, [s.phase])
+  }, [s.phase, winner])
   return (
     <Page
       type="game"
       back="game"
-      sub={s.map + ' · 抢 ' + s.goal}
+      sub={
+        (s.series ? 'BO' + s.series.veto.bo + ' · 第 ' + mapNumber + ' 图 · ' : '') +
+        s.map +
+        ' · 抢 ' +
+        s.goal
+      }
       actions={
         <>
           {!s.bot && <Share room={room} auto={invited.current} />}
@@ -947,6 +1075,26 @@ export function Game({ room, send }) {
       }
     >
       <div ref={match} className="stack arena-match" style={{ '--team-color': colors[faction(s, role)] }}>
+        {s.series && (
+          <Panel className="row wrap">
+            <b>
+              总比分 {s.series.score.A} : {s.series.score.B}
+            </b>
+            {picks.map((pick, index) => {
+              const result = s.series.results[index]
+              return (
+                <Chip key={pick.map}>
+                  {pick.map} · {pick.t === role ? 'T 开局' : 'CT 开局'}
+                  {result
+                    ? ' · ' + result.score.A + ' : ' + result.score.B
+                    : s.map === pick.map
+                      ? ' · 当前图'
+                      : ''}
+                </Chip>
+              )
+            })}
+          </Panel>
+        )}
         <Panel className="match-score">
           {['A', 'B'].map((id, i) => (
             <div
@@ -977,7 +1125,9 @@ export function Game({ room, send }) {
                 : s.phase === 'plan'
                   ? '部署阶段'
                   : s.phase === 'done'
-                    ? '全场结束'
+                    ? winner
+                      ? '全场结束'
+                      : '本图结束'
                     : '回合结束'}
             </b>
           </div>
@@ -990,16 +1140,30 @@ export function Game({ room, send }) {
             {!live && (
               <Panel className="row between wrap round-result">
                 <div>
-                  <h2>{s.winner ? (win ? '赢得比赛' : '比赛失利') : s.last.team + ' 队赢下回合'}</h2>
+                  <h2>
+                    {winner
+                      ? win
+                        ? '赢得比赛'
+                        : '比赛失利'
+                      : s.winner
+                        ? s.winner + ' 队赢下本图'
+                        : s.last.team + ' 队赢下回合'}
+                  </h2>
                   <p className="note">
                     {s.last.reason} · {s.history.map((h) => h.team).join(' ')}
                   </p>
                 </div>
-                {s.winner ? (
+                {winner ? (
                   role === 'A' ? (
                     <Start onClick={() => send({ op: 'rematch' })}>再赛一场</Start>
                   ) : (
                     <Btn onClick={() => go('game')}>退出对局</Btn>
+                  )
+                ) : s.winner ? (
+                  role === 'A' ? (
+                    <Start onClick={() => send({ op: 'nextMap' })}>开始下一张图</Start>
+                  ) : (
+                    <p className="hint">等待房主开始下一张图</p>
                   )
                 ) : (
                   <Start
@@ -1046,17 +1210,19 @@ export function Game({ room, send }) {
                 >
                   战术卡
                 </Section>
+                {live && waitingForSite && (
+                  <p className="note">
+                    {s.team.controlReady ? '中路已就位 · 可下令转 A 或转 B' : '中路组正在占位或交火'}
+                  </p>
+                )}
                 <Seg
                   value={group}
                   onChange={select}
-                  items={[
-                    [-1, '全队'],
-                    [0, '1 组'],
-                    [1, '2 组'],
-                  ]}
+                  items={[[-1, '全队'], ...groupLabels.map((label, i) => [i, label])]}
                 />
                 <div className="cards">
                   {cards.map((c, i) => {
+                    if (!cardAllowed(c.id, isT)) return null
                     const I = icons[i]
                     return (
                       <button
@@ -1068,11 +1234,26 @@ export function Game({ room, send }) {
                         onClick={() => send({ op: 'order', group, card: c.id })}
                       >
                         <I size={21} />
-                        {c.label}
+                        {!isT && ['A', 'B'].includes(c.id) ? '回防 ' + c.id : c.label}
                       </button>
                     )
                   })}
                 </div>
+                {live && defaultDefense && !s.planted && (
+                  <div className="stack ct-press">
+                    <Seg
+                      value={pressEntry}
+                      items={entries.map(({ key, label }) => [key, label])}
+                      onChange={selectPressEntry}
+                    />
+                    <Btn
+                      disabled={paused || s.team.cd > 0 || !canPress}
+                      onClick={() => send({ op: 'pressA', pressEntry })}
+                    >
+                      派 A 组两人前压
+                    </Btn>
+                  </div>
+                )}
                 {live && (
                   <div className="throws">
                     {kinds.map((kind) => {
@@ -1108,14 +1289,14 @@ export function Game({ room, send }) {
                     .map((u) => (
                       <div key={u.id} className={u.hp ? '' : 'out'}>
                         <b>{u.id}</b>
-                        <span>{u.group + 1} 组</span>
+                        <span>{groupLabels[u.group]}</span>
                         <span className="unit-gun">
                           <span>{gunName(u.kit, isT)}</span>
                           <small>
                             {armorOptions[u.gear.armor].label} · {bagText(u.gear)}
                           </small>
                         </span>
-                        <span>{labels[u.dest] || '取包'}</span>
+                        <span>{labels[u.dest] || byMap[s.map].points[u.dest]?.name || '取包'}</span>
                         <span
                           style={
                             u.hp && (u.peeking || u.covering || u.helping === '支援')

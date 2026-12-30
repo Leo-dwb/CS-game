@@ -116,7 +116,8 @@ function act(room, ws, a) {
     quizAction(r.s, role, a, online(room))
     if (a.op === 'again') for (const k of Object.keys(r.keys)) if (!r.s.roster[k]) delete r.keys[k]
   } else {
-    if (a.op === 'order' || a.op === 'auto') check(canRun(room), '等待对手重新连接')
+    if (['order', 'auto', 'pressA', 'startSeries', 'nextMap'].includes(a.op))
+      check(canRun(room), '等待对手重新连接')
     gameAction(r.s, role, a)
   }
   save(r)

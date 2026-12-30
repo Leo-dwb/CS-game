@@ -1,10 +1,15 @@
-import { terrain, clearLine,openSegment,walkableLine } from './terrain.js'
+import { terrain, clearLine, openSegment, walkableLine } from './terrain.js'
 import { stepPeek, cancelPeek } from './peek.js'
 import { exchange, loss, dispatch, advanceAid, cancelAid, chooseThreat, rejoin } from './assist.js'
 import { coordinateEntry, splitSite, approach, watchApproach } from './entry.js'
 import { byMap, dist, path, pool, lanePosition } from '../shared/maps.js'
 import {
   choices,
+  controlPreset,
+  ctDefault,
+  ctPressA,
+  ctPreset,
+  pressEntries,
   playInfo,
   presetPlan,
   tempos,
@@ -15,10 +20,11 @@ import {
   mirageMidSplit,
 } from '../shared/tactics.js'
 import previous from '../shared/legacy-points.json' with { type: 'json' }
-import { check, swap } from '../shared/bp.js'
+import { actBP, bpView, check, createBP, swap } from '../shared/bp.js'
 import {
   kits,
   cards,
+  cardAllowed,
   balancesFor,
   loadoutFor,
   armorOptions,
@@ -29,6 +35,7 @@ import {
   validGear,
   gearFor,
   recommendedBuy,
+  pistolBuy,
   shoppingList,
   keepEquipment,
   payersFor,
@@ -36,13 +43,21 @@ import {
   bombSeconds,
 } from '../shared/cards.js'
 import { autoUtility, blockedBySmoke, deploy, utilityHits } from './utility.js'
-import { spaceStep, spreadSpawn, takePosition, walkTo, leavePosition, connectExit, passGuard } from './positions.js'
+import {
+  spaceStep,
+  spreadSpawn,
+  takePosition,
+  walkTo,
+  leavePosition,
+  connectExit,
+  passGuard,
+} from './positions.js'
 import { columnGap, formation, track, trackPosition } from '../shared/tracks.js'
 
 const ids = ['A', 'B']
 const initial = (side) => ({
   cash: 800,
-  plan: { ...presetPlan(side), ...recommendedBuy(Array(5).fill(800), side === 'T') },
+  plan: { ...presetPlan(side), ...pistolBuy() },
   ready: false,
   cd: 0,
 })
@@ -58,26 +73,35 @@ function setBalances(team, balances) {
   // The common budget is the most everyone can spend on a single quick buy.
   team.cash = Math.min(...balances)
 }
-export function newGame({ map, goal = 7, bot = true }) {
-  check(pool.includes(map) && [7, 13].includes(goal) && typeof bot === 'boolean')
+export function newGame({ map, goal = 7, bot = true, openingSide = 'T', bo, first = 'A' }) {
+  check([7, 13].includes(goal) && typeof bot === 'boolean')
+  check(openingSide === 'T' || openingSide === 'CT', '请选择首发阵营')
+  check(bo === undefined ? pool.includes(map) : !bot && [1, 3, 5].includes(bo), '地图或赛制无效')
+  const attack = openingSide === 'T' ? 'A' : 'B'
   const s = {
     map,
     bot,
+    openingSide,
     goal,
     match: 1,
     phase: 'plan',
     round: 1,
-    attack: 'A',
+    attack,
     score: { A: 0, B: 0 },
     history: [],
     log: [],
-    teams: { A: initial('T'), B: initial('C') },
+    teams: { A: initial(attack === 'A' ? 'T' : 'C'), B: initial(attack === 'B' ? 'T' : 'C') },
     units: [],
     fx: [],
     time: 0,
     clock: 0,
     planted: null,
     winner: null,
+  }
+  if (bo !== undefined) {
+    const veto = createBP({ bo, first, teams: { A: 'A 队', B: 'B 队' }, mode: 'online' })
+    s.phase = 'veto'
+    s.series = { veto, first, results: [], score: { A: 0, B: 0 }, winner: null }
   }
   nextAI(s)
   return s
@@ -87,11 +111,23 @@ function nextAI(s) {
   const b = s.teams.B
   b.ready = true
   const spawn = side(s, 'B')
-  const options = choices(spawn)
-  const tactic = options[Math.floor(Math.random() * options.length)]
+  const options = choices(spawn).filter((play) => play.id !== controlPreset)
+  const tactic =
+    spawn === 'C' && Math.random() < 0.75 ? options[0] : options[Math.floor(Math.random() * options.length)]
   b.plan = {
-    ...presetPlan(spawn, tactic.id, tempos[Math.floor(Math.random() * tempos.length)].id),
-    ...recommendedBuy(balancesFor(b), spawn === 'T', b.saved),
+    ...presetPlan(
+      spawn,
+      tactic.id,
+      spawn === 'T' ? tempos[Math.floor(Math.random() * tempos.length)].id : undefined,
+    ),
+    ...(tactic.id === ctPressA
+      ? {
+          pressEntry: pressEntries(byMap[s.map])[Math.floor(Math.random() * 2)].key,
+        }
+      : {}),
+    ...(s.round === 1 || s.round === s.goal
+      ? pistolBuy()
+      : recommendedBuy(balancesFor(b), spawn === 'T', b.saved)),
   }
 }
 export function restoreGame(s) {
@@ -101,7 +137,8 @@ export function restoreGame(s) {
     u.gear = { ...emptyGear(), flash: u.util > 0 ? 1 : 0, smoke: u.util > 1 ? 1 : 0 }
     delete u.util
   }
-  if (!s.units.some((u) => u.travel == null)) return
+  const legacy = s.units.some((u) => u.travel == null)
+  if (!legacy && (s.phase !== 'live' || s.routeRevision === 1)) return
   const prior = previous[s.map]
   for (const u of s.units) {
     if (u.travel != null) continue
@@ -123,7 +160,47 @@ export function restoreGame(s) {
     u.y = pos.y
     u.f = p.f
   }
-  s.fx = []
+  // Before the first snapshot of an old room, project each walking
+  // player onto the updated version of the same edge. Old travel alone
+  // is ambiguous when bends or the length of a side lane changed.
+  for (const u of s.units) {
+    const to = u.path[0]
+    if (!u.hp || !to || u.joining || u.post) continue
+    const line = track(map, u.at, to, u.lane)
+    if (map.points[to].f !== u.f) continue
+    const origin = u.returnPoint ?? u.aid?.path[0] ?? u.peek?.origin ?? u
+    let best = Infinity
+    for (let i = 1; i < line.points.length; i++) {
+      const a = line.points[i - 1],
+        b = line.points[i]
+      const dx = b.x - a.x,
+        dy = b.y - a.y
+      const t = Math.max(
+        0,
+        Math.min(1, ((origin.x - a.x) * dx + (origin.y - a.y) * dy) / (dx * dx + dy * dy || 1)),
+      )
+      const d = Math.hypot(origin.x - a.x - t * dx, origin.y - a.y - t * dy)
+      if (d >= best) continue
+      best = d
+      u.travel = line.stops[i - 1] + t * (line.stops[i] - line.stops[i - 1])
+    }
+    u.travel = Math.min(u.travel, map.costs[u.at + to] - 0.0001)
+    const p = trackPosition(map, u.at, to, u.lane, u.travel)
+    if (best > 0.001) {
+      delete u.peek
+      delete u.aid
+      delete u.returnPoint
+      u.intent = null
+      if (openSegment(terrain(map.slug, u.f), u, p)) u.returnPoint = { x: p.x, y: p.y }
+      else {
+        u.x = p.x
+        u.y = p.y
+      }
+    }
+    if (s.teams[u.team].sync) u.entryOffset = approach(map, { ...u, travel: 0 }).offset
+  }
+  s.routeRevision = 1
+  if (legacy) s.fx = []
   notify(s, '已按新版地图恢复对局')
 }
 function setRoute(s, u, dest) {
@@ -163,9 +240,10 @@ function setRoute(s, u, dest) {
   }
   u.dest = dest
   u.mode = 'normal'
-  connectExit(s,u)
+  connectExit(s, u)
 }
 function start(s) {
+  s.routeRevision = 1
   s.phase = 'live'
   s.clock = roundSeconds
   s.time = 0
@@ -191,6 +269,8 @@ function start(s) {
       balancesFor(team).map((cash, i) => cash - costs[i]),
     )
     team.cd = 0
+    team.controlReady = false
+    team.controlContact = 0
     team.executions = {}
     team.supported = {}
     team.nextCheck = 0
@@ -218,8 +298,10 @@ function start(s) {
         speed: walkSpeed,
         nextShot: 0.1 + Math.random() * 0.4,
       }
-      u.dest = plan.routes[group]
       u.path = [...tactic.routes[group]]
+      u.dest = u.path.at(-1) ?? plan.routes[group]
+      if (plan.preset === controlPreset) u.mapControl = true
+      if (plan.preset === ctPressA && group === 0) u.pressuring = true
       u.mode = tactic.mode
       const { lane, stop } = formation(plan, tactic, i)
       u.lane = lane * flank
@@ -241,18 +323,22 @@ function start(s) {
     // Resolve spawn positions in departure order while keeping the
     // roster in player-number order for simulation, purchases and UI.
     const queue = [...roster]
-    if(site){
-      const lengths=tactic.routes.map(route=>routeLength(byMap[s.map],spawn,route))
-      const shared=tactic.routes[0][0]===tactic.routes[1][0]
-      const rank=u=>roster.filter(a=>a.group===u.group&&a.index<u.index).length
-      const longFirst=(a,b)=>lengths[b.group]-lengths[a.group]
+    if (site) {
+      const lengths = tactic.routes.map((route) => routeLength(byMap[s.map], spawn, route))
+      const shared = tactic.routes[0][0] === tactic.routes[1][0]
+      const rank = (u) => roster.filter((a) => a.group === u.group && a.index < u.index).length
+      const longFirst = (a, b) => lengths[b.group] - lengths[a.group]
       // A single door favors the longer trip. Two exits put each
       // group's lead first, then alternate the support players.
-      queue.sort(shared ? longFirst : (a,b)=>rank(a)-rank(b)||(rank(a)===0?a.index-b.index:longFirst(a,b)))
+      queue.sort(
+        shared
+          ? longFirst
+          : (a, b) => rank(a) - rank(b) || (rank(a) === 0 ? a.index - b.index : longFirst(a, b)),
+      )
     }
-    const deployment={map:s.map,units:[]}
-    for(const u of queue){
-      spreadSpawn(deployment,u)
+    const deployment = { map: s.map, units: [] }
+    for (const u of queue) {
+      spreadSpawn(deployment, u)
       deployment.units.push(u)
     }
     s.units.push(...roster)
@@ -295,12 +381,17 @@ function applyCard(s, k, card, group, grenade) {
       u.manualUntil = s.time + 5
       u.intent = null
       if (['A', 'B', 'M'].includes(card)) {
+        delete u.mapControl
+        delete u.pressuring
         if (u.dest === card && u.path.length) {
           u.stage = null
           u.mode = 'normal'
         } else setRoute(s, u, card)
-      } else if (card === 'back') setRoute(s, u, s.planted || side(s, k))
-      else {
+      } else if (card === 'back') {
+        delete u.mapControl
+        delete u.pressuring
+        setRoute(s, u, s.planted || side(s, k))
+      } else {
         u.stage = null
         u.mode = card
       }
@@ -316,8 +407,36 @@ function applyCard(s, k, card, group, grenade) {
       cards.find((c) => c.id === card).label,
   )
 }
-export function gameAction(s, k, { op, plan, card, group, enabled, grenade }) {
+function startSeriesMap(s) {
+  const { series, match, goal } = s
+  const { picks } = bpView(series.veto)
+  const { map, t } = picks[series.results.length]
+  Object.assign(s, newGame({ map, goal, bot: false, openingSide: t === 'A' ? 'T' : 'CT' }), {
+    match,
+    series,
+    last: null,
+    bomb: null,
+  })
+}
+export function gameAction(s, k, action) {
   check(ids.includes(k), '无队伍权限')
+  const { op, card, group, enabled, grenade, pressEntry } = action
+  let { plan } = action
+  if (s.phase === 'veto') {
+    if (op === 'startSeries') {
+      check(k === 'A' && bpView(s.series.veto).finished && !s.series.veto.undo, '请先完成禁选和选边')
+      startSeriesMap(s)
+    } else {
+      check(op === 'veto')
+      actBP(s.series.veto, k, action.move)
+    }
+    return
+  }
+  if (op === 'nextMap') {
+    check(s.phase === 'done' && s.series && !s.series.winner && k === 'A', '暂不能开始下一张图')
+    startSeriesMap(s)
+    return
+  }
   const team = s.teams[k]
   if (op === 'next') {
     check(s.phase === 'review')
@@ -333,10 +452,11 @@ export function gameAction(s, k, { op, plan, card, group, enabled, grenade }) {
     for (const k of ids) {
       const t = s.teams[k],
         spawn = side(s, k)
-      if (t.plan.preset && !playInfo(spawn, t.plan.preset))
+      if ((spawn === 'C' && !ctPreset(t.plan.preset)) || (t.plan.preset && !playInfo(spawn, t.plan.preset)))
         t.plan = { ...presetPlan(spawn), auto: t.plan.auto ?? true }
       t.ready = false
-      Object.assign(t.plan, keepEquipment(t.saved, recommendedBuy(balancesFor(t), spawn === 'T')))
+      const buy = s.round === s.goal ? pistolBuy() : recommendedBuy(balancesFor(t), spawn === 'T')
+      Object.assign(t.plan, keepEquipment(t.saved, buy))
     }
     nextAI(s)
   } else if (op === 'ready') {
@@ -347,6 +467,10 @@ export function gameAction(s, k, { op, plan, card, group, enabled, grenade }) {
     const { loadout, entry } = plan
     const split = mirageMidSplit(byMap[s.map], side(s, k), plan.preset)
     check(entry === undefined || (split && (entry === 'A1' || entry === 'A2')), '无效的夹击入口')
+    const pressure = side(s, k) === 'C' && plan.preset === ctPressA
+    const entries = pressure ? pressEntries(byMap[s.map]) : []
+    check(plan.pressEntry === undefined || entries.some((e) => e.key === plan.pressEntry), '无效的前压入口')
+    const openingEntry = pressure ? (plan.pressEntry ?? entries[0].key) : undefined
     check(Number.isInteger(plan.kit) && kits[plan.kit], '无效的武器')
     const balances = balancesFor(team)
     const purchases = loadoutFor(plan)
@@ -373,18 +497,21 @@ export function gameAction(s, k, { op, plan, card, group, enabled, grenade }) {
       check(playInfo(side(s, k), plan.preset), '无效的分组战术')
       plan = presetPlan(side(s, k), plan.preset, plan.tempo, plan.kit)
     }
+    const groupCount = plan.preset === controlPreset || ctPreset(plan.preset) ? 3 : 2
     check(
-      Array.isArray(plan?.groups) && plan.groups.length === 5 && plan.groups.every((g) => g === 0 || g === 1),
+      Array.isArray(plan?.groups) &&
+        plan.groups.length === 5 &&
+        plan.groups.every((g) => Number.isInteger(g) && g >= 0 && g < groupCount),
     )
     check(
       Array.isArray(plan.routes) &&
-        plan.routes.length === 2 &&
+        plan.routes.length === groupCount &&
         plan.routes.every((r) => ['A', 'M', 'B'].includes(r)),
     )
-    const via = plan.via ?? ['', '']
+    const via = plan.via ?? Array(groupCount).fill('')
     check(
       Array.isArray(via) &&
-        via.length === 2 &&
+        via.length === groupCount &&
         via.every((k) => k === '' || (typeof k === 'string' && Object.hasOwn(byMap[s.map].points, k))),
       '途经点无效',
     )
@@ -396,8 +523,9 @@ export function gameAction(s, k, { op, plan, card, group, enabled, grenade }) {
       ...(payers.some((p, i) => p !== i) ? { payers: [...payers] } : {}),
       gear: gear.map((g) => ({ ...g })),
       ...(split ? { entry: entry ?? 'A1' } : {}),
+      ...(pressure ? { pressEntry: openingEntry } : {}),
       via,
-      tempo: plan.tempo,
+      tempo: k === s.attack ? plan.tempo : undefined,
       preset: plan.preset,
       auto,
     }
@@ -409,12 +537,36 @@ export function gameAction(s, k, { op, plan, card, group, enabled, grenade }) {
   } else if (op === 'auto') {
     check(s.phase === 'live' && typeof enabled === 'boolean')
     team.plan.auto = enabled
+  } else if (op === 'pressA') {
+    check(
+      s.phase === 'live' && k !== s.attack && team.plan.preset === ctDefault && !s.planted,
+      '默认防守时才能派出 A 组前压',
+    )
+    check(team.cd <= 0, '战术卡冷却中')
+    const entry = pressEntries(byMap[s.map]).find((e) => e.key === pressEntry)
+    check(entry, '无效的前压入口')
+    const pair = living(s, k).filter((u) => u.group === 0)
+    check(pair.length === 2, 'A 组需要两名存活队员')
+    for (const u of pair) {
+      setRoute(s, u, entry.key)
+      u.manualUntil = s.time + 5
+      u.peekAfter = s.time + 0.5
+      u.intent = '前压'
+      u.pressuring = true
+    }
+    team.cd = 1.6
+    notify(s, k + ' 队 · A 组 · 前压 ' + entry.label)
   } else if (op === 'order') {
-    check(s.phase === 'live' && cards.some((c) => c.id === card) && [-1, 0, 1].includes(group))
+    check(
+      s.phase === 'live' &&
+        cardAllowed(card, k === s.attack) &&
+        (group === -1 || team.plan.groups.includes(group)),
+    )
     applyCard(s, k, card, group, grenade)
   } else if (op === 'rematch') {
-    check(s.phase === 'done' && k === 'A')
-    Object.assign(s, newGame(s), { match: (s.match || 1) + 1, last: null, bomb: null })
+    check(s.phase === 'done' && k === 'A' && (!s.series || s.series.winner))
+    const options = s.series ? { ...s, bo: s.series.veto.bo, first: s.series.first } : s
+    Object.assign(s, newGame(options), { match: (s.match || 1) + 1, last: null, bomb: null })
   } else throw Error('指令不可用')
 }
 function finish(s, team, reason) {
@@ -425,6 +577,10 @@ function finish(s, team, reason) {
   if (s.score[team] >= s.goal) {
     s.phase = 'done'
     s.winner = team
+    if (s.series) {
+      s.series.results.push({ map: s.map, score: { ...s.score }, winner: team })
+      if (++s.series.score[team] > s.series.veto.bo / 2) s.series.winner = team
+    }
   }
   for (const k of ids) {
     const t = s.teams[k]
@@ -442,22 +598,34 @@ function finish(s, team, reason) {
 function move(s, u, dt, enemy) {
   if (u.delay > 0 || u.mode === 'hold') return
   const map = byMap[s.map]
-  let step = dt * pace(u) * (enemy ? 1 : (u.syncPace ?? 1))
+  // Leave spawn at walking pace, then quiet down on the final approach.
+  const clearApproach =
+    u.mapControl &&
+    u.mode === 'quiet' &&
+    !u.manualUntil &&
+    !enemy &&
+    (u.path.length > 1 || map.costs[u.at + u.path[0]] - u.travel > 160)
+  let step = dt * (clearApproach ? u.speed : pace(u)) * (enemy ? 1 : (u.syncPace ?? 1))
   if (u.returnPoint) {
     // The first carrier can fall again while a previous pickup is
     // unwinding. A second drop is not on the validated return segment.
-    const spot=s.bomb.spot
-    const target = s.bomb.retriever === u.id && spot &&
-      spot.x===u.returnPoint.target?.x && spot.y===u.returnPoint.target?.y && spot.f===u.f && spot
-    if (!target && rejoin(s,u,step)) delete u.returnPoint
+    const spot = s.bomb.spot
+    const target =
+      s.bomb.retriever === u.id &&
+      spot &&
+      spot.x === u.returnPoint.target?.x &&
+      spot.y === u.returnPoint.target?.y &&
+      spot.f === u.f &&
+      spot
+    if (!target && rejoin(s, u, step)) delete u.returnPoint
     else if (walkTo(u, target || u.returnPoint, step) && !target) delete u.returnPoint
     return
   }
   if (u.joining) {
-    if(u.exit) {
-      if(walkTo(u,u.exit,dt*u.speed)){
-        u.travel=u.exit.travel
-        u.joining=false
+    if (u.exit) {
+      if (walkTo(u, u.exit, dt * u.speed)) {
+        u.travel = u.exit.travel
+        u.joining = false
         delete u.exit
         delete u.backtrack
       }
@@ -467,11 +635,12 @@ function move(s, u, dt, enemy) {
     return
   }
   if (!u.path.length) {
-    takePosition(s, u, dt * u.speed, enemy)
+    const postSpeed = u.mapControl && u.post?.adjusting && !enemy ? pace(u) : u.speed
+    takePosition(s, u, dt * postSpeed, enemy)
     return
   }
-  if(passGuard(s,u,step))return
-  const previous={x:u.x,y:u.y,f:u.f}
+  if (passGuard(s, u, step)) return
+  const previous = { x: u.x, y: u.y, f: u.f }
   while (u.path.length) {
     const edge = u.at + u.path[0]
     const { ratio, stops } = track(map, u.at, u.path[0], u.lane)
@@ -481,14 +650,14 @@ function move(s, u, dt, enemy) {
       u.stage?.remaining ?? Infinity,
     )
     if (amount <= 0) return
-    let pos=trackPosition(map,u.at,u.path[0],u.lane,u.travel+amount)
+    let pos = trackPosition(map, u.at, u.path[0], u.lane, u.travel + amount)
     // A frame may span a sharp corner or even a junction. Stop at the
     // bend if the straight interpolation between frames would cross a wall.
-    if(previous.f===u.f&&!walkableLine(terrain(map.slug,u.f),previous,pos)){
-      if(u.travel===0&&dist(previous,u)>0)return
-      const bend=stops[trackPosition(map,u.at,u.path[0],u.lane,u.travel).i]
-      amount=Math.min(amount,bend-u.travel)
-      pos=trackPosition(map,u.at,u.path[0],u.lane,u.travel+amount)
+    if (previous.f === u.f && !walkableLine(terrain(map.slug, u.f), previous, pos)) {
+      if (u.travel === 0 && dist(previous, u) > 0) return
+      const bend = stops[trackPosition(map, u.at, u.path[0], u.lane, u.travel).i]
+      amount = Math.min(amount, bend - u.travel)
+      pos = trackPosition(map, u.at, u.path[0], u.lane, u.travel + amount)
     }
     if (u.stage) u.stage.remaining -= amount
     u.travel += amount
@@ -503,23 +672,30 @@ function move(s, u, dt, enemy) {
       u.f = p.f
       continue
     }
-    const goal=map.points[u.path[0]]
+    const goal = map.points[u.path[0]]
     if (dist(u, pos) > 0.01) {
       // Look through a gentle turn without aiming through a solid corner.
-      const look=trackPosition(map,u.at,u.path[0],u.lane,u.travel+24/ratio)
-      const focus=walkableLine(terrain(map.slug,u.f),u,look)?look:pos
+      const look = trackPosition(map, u.at, u.path[0], u.lane, u.travel + 24 / ratio)
+      const focus = walkableLine(terrain(map.slug, u.f), u, look) ? look : pos
       u.angle = Math.atan2(focus.y - u.y, focus.x - u.x)
     }
     u.x = pos.x
     u.y = pos.y
     // Fan out as soon as the last landmark is reached. Only cut the
     // final bend if the path back to the landmark is itself clear.
-    if (u.path.length===1 && !u.stage && u.dest===u.path[0] && u.id!==s.bomb.retriever &&
-        u.f===goal.f && dist(u,goal)<=45.9 && openSegment(terrain(map.slug,u.f),u,goal)){
-      u.entry=u.at
-      u.at=u.path.shift()
-      u.travel=0
-      takePosition(s,u,0,enemy)
+    if (
+      u.path.length === 1 &&
+      !u.stage &&
+      u.dest === u.path[0] &&
+      u.id !== s.bomb.retriever &&
+      u.f === goal.f &&
+      dist(u, goal) <= 45.9 &&
+      openSegment(terrain(map.slug, u.f), u, goal)
+    ) {
+      u.entry = u.at
+      u.at = u.path.shift()
+      u.travel = 0
+      takePosition(s, u, 0, enemy)
     }
     return
   }
@@ -545,6 +721,7 @@ function support(s, def) {
     for (const u of allies)
       if (free(u) && (u.dest !== s.planted || u.stage)) {
         setRoute(s, u, s.planted)
+        delete u.pressuring
         u.intent = '回防'
       }
     return
@@ -560,7 +737,10 @@ function support(s, def) {
     const help = allies
       .filter(
         (u) =>
-          u.dest !== site && free(u) && (u.dest === 'M' || allies.some((v) => v !== u && v.dest === u.dest)),
+          u.dest !== site &&
+          !u.pressuring &&
+          free(u) &&
+          (u.dest === 'M' || allies.some((v) => v !== u && v.dest === u.dest)),
       )
       .sort((a, b) => dist(a, point) - dist(b, point))[0]
     if (!help) continue
@@ -607,16 +787,23 @@ function recoverBomb(s) {
       cancelPeek(assigned)
       return
     }
-    if (near(assigned) < 90 && openSegment(terrain(byMap[s.map].slug, assigned.f), assigned, spot)) {
-      assigned.returnPoint = { x: assigned.x, y: assigned.y, target:{x:spot.x,y:spot.y} }
+    const onSite = !spot.next && assigned.at === b.drop && assigned.f === spot.f
+    if (
+      (near(assigned) < 90 || onSite) &&
+      openSegment(terrain(byMap[s.map].slug, assigned.f), assigned, spot)
+    ) {
+      assigned.returnPoint = { x: assigned.x, y: assigned.y, target: { x: spot.x, y: spot.y } }
       return
     }
-    if (assigned.path.length) return
+    if (assigned.path.length || assigned.joining) return
   }
   const follows = (u) =>
     spot.next && u.at === b.drop && u.path[0] === spot.next && u.travel <= spot.travel && u.mode !== 'hold'
-  const nearest = assigned ?? alive.find(follows) ?? alive.filter(u=>u.mode!=='hold').sort((a, c) => near(a) - near(c))[0]
-  if(!nearest)return
+  const nearest =
+    assigned ??
+    alive.find(follows) ??
+    alive.filter((u) => u.mode !== 'hold').sort((a, c) => near(a) - near(c))[0]
+  if (!nearest) return
   if (!assigned) notify(s, nearest.id + ' 前往回收 C4')
   b.retriever = nearest.id
   if (follows(nearest)) return
@@ -624,12 +811,10 @@ function recoverBomb(s) {
   const other = spot.next
   const viaEnd = other && dist(nearest, at(s, other)) < dist(nearest, at(s, b.drop))
   setRoute(s, nearest, viaEnd ? other : b.drop)
-  if (other) {
-    // The nearer endpoint can be the landmark the player is guarding.
-    // A new leg still has to leave that post along a walkable path.
-    leavePosition(s,nearest)
-    nearest.path.push(viaEnd ? b.drop : other)
-  }
+  // A guard can already be at the correct landmark, but behind cover.
+  // Leave the post along its walkable legs even for a drop on that site.
+  leavePosition(s, nearest)
+  if (other) nearest.path.push(viaEnd ? b.drop : other)
 }
 export function tick(s, dt) {
   if (s.phase !== 'live') return
@@ -646,6 +831,7 @@ export function tick(s, dt) {
   for (const u of s.units) if (u.waiting) waiting.add(u)
   dispatch(s, sight, notify)
   const hits = utilityHits(s, dt)
+  const attack = s.teams[atk]
   for (const u of s.units) {
     if (u.hp <= 0) continue
     if (u.stage && s.time >= u.stage.release) {
@@ -669,6 +855,7 @@ export function tick(s, dt) {
     } else if (u.coverUntil <= s.time) delete u.covering
     let fired = false
     if (target) {
+      if (u.mapControl && u.group === 0) attack.controlContact = s.time
       if (u.nextShot <= 0) {
         fired = true
         exchange(s, u, target, !target.blind && sight(s, target, u))
@@ -697,7 +884,7 @@ export function tick(s, dt) {
         move(s, u, dt * (u.mode === 'rush' ? 0.65 : 0.48), target)
       }
       u.angle = Math.atan2(target.y - u.y, target.x - u.x)
-    } else if (u.waiting||u.stage?.remaining===0) watchApproach(s,u)
+    } else if (u.waiting || u.stage?.remaining === 0) watchApproach(s, u)
     else if (!waiting.has(u)) move(s, u, dt)
   }
   for (const [u, e, damage, kind, trade] of hits) {
@@ -720,13 +907,34 @@ export function tick(s, dt) {
       }
     }
   }
-  if (!living(s, def).length && living(s, atk).length) return finish(s, atk, '歼灭防守方')
+  const attackers = living(s, atk)
+  if (attack.plan.preset === controlPreset) {
+    const mid = attackers.filter((u) => u.group === 0 && u.mapControl)
+    attack.controlReady =
+      mid.length > 0 &&
+      s.time - attack.controlContact >= 2 &&
+      mid.every(
+        (u) =>
+          u.at === 'M' &&
+          !u.path.length &&
+          !u.joining &&
+          u.post &&
+          (u.post.adjusting || dist(u, u.post) < 1) &&
+          !u.blind &&
+          !u.peek &&
+          !u.aid,
+      )
+  }
+  if (!living(s, def).length && attackers.length) return finish(s, atk, '歼灭防守方')
   if (!s.planted) {
-    if (!living(s, atk).length) return finish(s, def, '歼灭进攻方')
+    if (!attackers.length) return finish(s, def, '歼灭进攻方')
     const b = s.bomb
-    const carrier = living(s, atk).find((u) => u.id === b.carrier)
+    const carrier = attackers.find((u) => u.id === b.carrier)
     if (!carrier && b.drop) recoverBomb(s)
-    const site = carrier && ['A', 'B'].find((n) => dist(carrier, at(s, n)) <= 46 && carrier.f === at(s, n).f)
+    const site =
+      carrier &&
+      !carrier.mapControl &&
+      ['A', 'B'].find((n) => dist(carrier, at(s, n)) <= 46 && carrier.f === at(s, n).f)
     b.progress = site ? b.progress + dt : 0
     if (b.progress >= 2) {
       s.planted = site
@@ -771,6 +979,7 @@ export function gameView(s, k) {
     clock,
     planted,
     match: s.match || 1,
+    series: s.series,
     team: s.teams[k],
     otherReady: s.teams[swap(k)].ready,
     units,

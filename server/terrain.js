@@ -24,7 +24,8 @@ export function clearLine(grid, a, b) {
 // Local footwork can skim a blocked cell for less than one radar unit.
 // Visit every grid crossing instead of sampling the segment at intervals.
 export function walkableLine(grid, a, b) {
-  if (a.x < 0 || a.y < 0 || b.x < 0 || b.y < 0 || a.x >= 1024 || a.y >= 1024 || b.x >= 1024 || b.y >= 1024) return false
+  if (a.x < 0 || a.y < 0 || b.x < 0 || b.y < 0 || a.x >= 1024 || a.y >= 1024 || b.x >= 1024 || b.y >= 1024)
+    return false
   let x = Math.floor(a.x / 2),
     y = Math.floor(a.y / 2)
   const endX = Math.floor(b.x / 2),
@@ -41,8 +42,13 @@ export function walkableLine(grid, a, b) {
     if (x === endX && y === endY) return true
     // A mathematically identical corner can round to either side when
     // the leg is split across multiple simulation steps.
-    if (x !== endX && y !== endY && Math.abs(tx - ty) < 1e-9 &&
-        (!grid[y * stride + x + sx] || !grid[(y + sy) * stride + x])) return false
+    if (
+      x !== endX &&
+      y !== endY &&
+      Math.abs(tx - ty) < 1e-9 &&
+      (!grid[y * stride + x + sx] || !grid[(y + sy) * stride + x])
+    )
+      return false
     if (x === endX || (y !== endY && ty < tx)) {
       y += sy
       ty += stepY
@@ -56,4 +62,5 @@ export function walkableLine(grid, a, b) {
 
 // A saved leg may be walked in either direction. Test both boundary
 // conventions when the segment exactly grazes the corner of a cell.
-export const openSegment=(grid,a,b)=>walkableLine(grid,a,b)&&walkableLine(grid,b,a)&&clearLine(grid,a,b)&&clearLine(grid,b,a)
+export const openSegment = (grid, a, b) =>
+  walkableLine(grid, a, b) && walkableLine(grid, b, a) && clearLine(grid, a, b) && clearLine(grid, b, a)

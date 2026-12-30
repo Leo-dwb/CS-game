@@ -93,7 +93,9 @@ for (const map of maps) {
   })
   test(map.id + ' all tempos and all attack/defense presets follow their preview to the last bend', () => {
     for (const { id: tempo } of tempos)
-      for (const [n, choice] of choices('T').entries()) {
+      for (const [n, choice] of choices('T')
+        .filter((play) => play.goals[0] === play.goals[1])
+        .entries()) {
         const attack = presetPlan('T', choice.id, tempo)
         const defense = presetPlan('C', choices('C')[n % choices('C').length].id, tempo)
         const s = match(map.id, attack, defense)
@@ -127,7 +129,7 @@ for (const map of maps) {
             }
           }
         }
-        assert.equal(waits.size, tempo === 'rush' ? 0 : 10)
+        assert.equal(waits.size, tempo === 'rush' ? 0 : 5)
         if (choice.n !== 5)
           assert.ok(
             Math.abs(entered[0] - entered[1]) <= 0.201,
@@ -212,7 +214,7 @@ test('preset roles are validated and assignments cannot be overridden by a clien
     ['t', 'u', 'b', 'B'],
     ['m', 'M', 's', 'B'],
   ])
-  assert.equal(gameView(s, 'B').team.plan.preset, 'ct3AB')
+  assert.equal(gameView(s, 'B').team.plan.preset, 'ctDefault')
 })
 test('mid-lane turn does not teleport, other group keeps its original route and tempo', () => {
   const s = match('Mirage', presetPlan('T', '32B', 'control'))

@@ -317,52 +317,7 @@ function UtilityMarker({ map, floor, kind, x, y, life, radius, index }) {
   )
 }
 
-// The replay and board both place names around the current positions. Recompute
-// on drag so the label follows the marker without covering another player.
-export function playerOffsets(positions, [, top, , height], scale) {
-  const boxes = []
-  const offsets = new Map()
-  for (const pos of [...positions].reverse()) {
-    for (const dy of [-32, 50, -65, 83]) {
-      const cy = pos.y + dy * scale
-      if (
-        cy < top + 20 * scale ||
-        cy > top + height - 5 * scale ||
-        boxes.some((b) => Math.abs(b.x - pos.x) < 132 * scale && Math.abs(b.y - cy) < 30 * scale) ||
-        positions.some(
-          (p) => Math.abs(p.x - pos.x) < 84 * scale && Math.abs(p.y - cy + 9 * scale) < 27 * scale,
-        )
-      )
-        continue
-      offsets.set(pos, dy)
-      boxes.push({ x: pos.x, y: cy })
-      break
-    }
-  }
-  return offsets
-}
-
-export function PlayerLabel({ name, offset, color }) {
-  if (offset == null) return null
-  const label = [...name]
-  return (
-    <text
-      textAnchor="middle"
-      fontSize="23"
-      fill={color}
-      paintOrder="stroke"
-      stroke="#081320"
-      strokeWidth="6"
-      strokeLinejoin="round"
-      y={offset}
-      pointerEvents="none"
-    >
-      {label.length > 10 ? label.slice(0, 9).join('') + '…' : name}
-    </text>
-  )
-}
-
-export function Shape({ item: s, i, map, scale = 1, labelOffset }) {
+export function Shape({ item: s, i, map, scale = 1 }) {
   const { tool: t, x, y, color, points = [], text } = s
   if (Object.hasOwn(utilityLabels, t)) {
     return <UtilityMarker map={map} floor={s.floor} kind={t} x={x} y={y} index={i} />
@@ -394,7 +349,7 @@ export function Shape({ item: s, i, map, scale = 1, labelOffset }) {
     return (
       <g data-index={i} data-marker={t} transform={'translate(' + x + ' ' + y + ') scale(' + scale + ')'}>
         <title>
-          {text} · {t === 'death' ? '阵亡' : '飞行中'}
+          {t === 'death' ? (/^\d+$/.test(text) ? text + ' 号 · 阵亡' : '阵亡') : text + ' · 飞行中'}
         </title>
         {t === 'death' ? (
           <path
@@ -439,18 +394,17 @@ export function Shape({ item: s, i, map, scale = 1, labelOffset }) {
       {s.player && (
         <>
           <title>
-            {[s.player.name, s.player.hp + ' HP', s.player.weapon, s.player.c4 && 'C4']
+            {[n + ' 号', s.player.hp + ' HP', s.player.weapon, s.player.c4 && 'C4']
               .filter(Boolean)
               .join(' · ')}
           </title>
           <path
-            d="M13 -11 L41 0 L13 11 Z"
+            d="M16 -8 L31 0 L16 8 Z"
             transform={'rotate(' + -s.player.yaw + ')'}
             fill={c}
             stroke="#0a1321"
             strokeWidth="2"
           />
-          <PlayerLabel name={s.player.name} offset={labelOffset} color={c} />
         </>
       )}
       {t === 'text' ? (
@@ -471,7 +425,12 @@ export function Shape({ item: s, i, map, scale = 1, labelOffset }) {
           ) : (
             <circle r="19" fill={c} stroke="#101c2b" strokeWidth="3" />
           )}
-          <text y="6" fontSize="17" fill="#101c2b" fontWeight="800">
+          <text
+            y={n.length === 1 ? 8 : 6}
+            fontSize={n.length === 1 ? 23 : 17}
+            fill="#101c2b"
+            fontWeight="800"
+          >
             {n}
           </text>
           {s.player?.c4 && (

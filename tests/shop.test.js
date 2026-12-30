@@ -16,7 +16,7 @@ import { byMap } from '../shared/maps.js'
 
 const create = () => newGame({ map: 'Mirage', bot: false })
 const plan = (side, gear = {}) => ({
-  ...presetPlan(side, undefined, 'rush', 0),
+  ...presetPlan(side, side === 'T' ? '32B' : undefined, 'rush', 0),
   gear: Array.from({ length: 5 }, () => ({ ...emptyGear(), ...gear })),
 })
 const lock = (s, k, plan) => gameAction(s, k, { op: 'ready', plan })

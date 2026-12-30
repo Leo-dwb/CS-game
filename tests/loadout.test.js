@@ -184,7 +184,8 @@ test('five independent buys determine starting equipment and individual balances
   assert.equal(s.attack, 'B')
   for (const k of ['A', 'B']) {
     assert.deepEqual(balancesFor(s.teams[k]), Array(5).fill(800))
-    assert.deepEqual(loadoutFor(s.teams[k].plan), Array(5).fill(1))
+    assert.deepEqual(loadoutFor(s.teams[k].plan), Array(5).fill(0))
+    assert.ok(s.teams[k].plan.gear.every((g) => g.armor === 1))
     assert.equal(s.teams[k].plan.entry, undefined)
   }
 })

@@ -1,11 +1,21 @@
 import previous from '../shared/legacy-points.json' with { type: 'json' }
 import { byMap } from '../shared/maps.js'
+import { demoNumbers } from '../shared/demo.js'
 
 // Old rooms used hand-placed points on a 1000 × 760 diagram. Warp a copy using nearby
 // landmarks on the same floor. Never write to a saved record simply because it was opened.
 export function boardLayout(doc) {
   const map = byMap[doc.map]
   const floor = map.frames[doc.floor] ? doc.floor : 0
+  // Older demo boards stored C1..C5 and T1..T5. Keep the original team slots.
+  if (doc.snapshot) {
+    const items = doc.items.map((item) => {
+      const numbers = demoNumbers[item.tool]
+      if (!numbers || !/^[CT][1-5]$/.test(item.text)) return item
+      return { ...item, text: numbers[Number(item.text[1]) - 1] }
+    })
+    return { ...doc, floor, items }
+  }
   if (doc.layout === 2) return floor === doc.floor ? doc : { ...doc, floor }
   // A previous backend stripped the layout field from some new-radar documents.
   // Points below the old canvas cannot safely be projected a second time.

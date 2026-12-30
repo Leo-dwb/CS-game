@@ -54,6 +54,33 @@ def choose(p):
         p.locator('button.veto:enabled').first.click()
     p.locator('dialog .primary').click()
     p.wait_for_timeout(120)
+def match_bp(a,b,bo):
+    # Alternate captains by the same schedule the BP screen displays.
+    order={1:'AABBBAB',3:'ABABBABAB',5:'ABABBAABBAB'}[bo]
+    for team in order:choose(a if team=='A' else b)
+    expect(a.locator('.result-line')).to_have_count(bo)
+    expect(b.locator('.result-line')).to_have_count(bo)
+    first=a.locator('.result-line').first.locator('.result-sides > span').last.inner_text().strip()
+    click(a,'开始第一张图')
+    return 'T' if 'A 队' in first else 'CT'
+def series(b):
+    for bo in [3,5]:
+        a=add(b);c=add(b,True)
+        visit(a,'game');click(a,'好友 1v1');click(a,'BO'+str(bo));click(a,'创建好友对局')
+        see(a,'好友对战');close(a)
+        visit(c,'r/'+room_code(a))
+        starter=match_bp(a,c,bo)
+        expect(a.locator('.match-side').first).to_have_attribute('data-side',starter)
+        expect(c.locator('.match-side').first).to_have_attribute('data-side',starter)
+        expect(a.locator('.loadout strong')).to_have_text(['$150']*5)
+        a.close();c.close()
+    d=add(b)
+    visit(d,'game');click(d,'CT 开局');click(d,'开始部署')
+    expect(d.locator('.match-side').first).to_have_attribute('data-side','CT')
+    expect(d.get_by_label('A1 武器').locator('option:checked')).to_contain_text('USP-S')
+    expect(d.locator('.loadout strong')).to_have_text(['$150']*5)
+    d.close()
+    print('PASS BO3 and BO5 BP on desktop and mobile, selected opening side, CT solo and pistol armor')
 def bp_and_board(b):
     a=add(b);c=add(b,True);v=add(b)
     visit(a,'bp')
@@ -208,7 +235,9 @@ def game(b):
     visit(a,'game');click(a,'好友 1v1');click(a,'标准 · 抢 13');click(a,'创建好友对局')
     see(a,'好友对战');close(a)
     visit(c,'r/'+room_code(a))
+    match_bp(a,c,1)
     see(c,'防区')
+    click(c,'全队推荐')
     click(a,'自定义分组')
     a.locator('.formation button').last.click()
     a.get_by_label('1 组途经点',exact=True).select_option('m')
@@ -224,6 +253,7 @@ def game(b):
     a.close()
     d=add(b)
     visit(d,'game');click(d,'开始部署')
+    click(d,'全队推荐')
     click(d,'开始回合')
     see(d,'战术卡')
     click(d,'架枪')
@@ -253,7 +283,7 @@ def game(b):
 if __name__=='__main__':
     with sync_playwright() as pw:
         b=pw.chromium.launch(args=['--no-proxy-server'])
-        for case in [bp_and_board,offline,referee,quiz,game]:
+        for case in [bp_and_board,offline,referee,quiz,series,game]:
             if os.getenv('CASE') and case.__name__ not in os.getenv('CASE').split(','):continue
             try:case(b)
             except Exception:

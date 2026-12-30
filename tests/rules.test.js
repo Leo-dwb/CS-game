@@ -145,7 +145,7 @@ for (const m of maps)
             assert.equal(s.attack, s.round < goal || s.round === 2 * goal - 1 ? 'A' : 'B')
             for (const team of Object.values(s.teams)) assert.ok(team.cash >= 0)
           } else if (s.phase === 'live') {
-            if (s.time < 0.1) gameAction(s, 'A', { op: 'order', card: 'quiet', group: 1 })
+            if (s.time < 0.1 && s.attack === 'A') gameAction(s, 'A', { op: 'order', card: 'quiet', group: 1 })
             if (
               !bot &&
               s.planted &&
@@ -239,7 +239,21 @@ test('cooldown, fog, utility and groups, objective outcomes', () => {
   const defuse = structuredClone(plant)
   for (const u of defuse.units) {
     if (u.team === 'A') u.hp = 0
-    else Object.assign(u, { x: byMap.Mirage.points.A.x, y: byMap.Mirage.points.A.y, at: 'A', path: [] })
+    else {
+      // Place the defenders on A with their previous rotation completed.
+      // A pending exit or return leg would still walk them back toward B.
+      Object.assign(u, {
+        x: byMap.Mirage.points.A.x,
+        y: byMap.Mirage.points.A.y,
+        at: 'A',
+        path: [],
+        travel: 0,
+        joining: false,
+        backtrack: [],
+        exit: null,
+        post: null,
+      })
+    }
   }
   for (let j = 0; j < 40; j++) tick(defuse, 0.1)
   assert.equal(defuse.last.reason, '成功拆包')

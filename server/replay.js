@@ -208,7 +208,54 @@ export function grenadeTracks(rows, rounds, map, onRelease) {
   )
 }
 
-// Source 2 item definition IDs. Keep duplicate entries for a pair of flashes.
+// Source 2 item definition IDs.
+const primaryWeapons = {
+  7: 'AK-47',
+  8: 'AUG',
+  9: 'AWP',
+  10: 'FAMAS',
+  11: 'G3SG1',
+  13: 'Galil AR',
+  14: 'M249',
+  16: 'M4A4',
+  17: 'MAC-10',
+  19: 'P90',
+  23: 'MP5-SD',
+  24: 'UMP-45',
+  25: 'XM1014',
+  26: 'PP-Bizon',
+  27: 'MAG-7',
+  28: 'Negev',
+  29: 'Sawed-Off',
+  33: 'MP7',
+  34: 'MP9',
+  35: 'Nova',
+  38: 'SCAR-20',
+  39: 'SG 553',
+  40: 'SSG 08',
+  60: 'M4A1-S',
+}
+const pistols = {
+  1: 'Desert Eagle',
+  2: 'Dual Berettas',
+  3: 'Five-SeveN',
+  4: 'Glock-18',
+  30: 'Tec-9',
+  32: 'P2000',
+  36: 'P250',
+  61: 'USP-S',
+  63: 'CZ75-Auto',
+  64: 'R8 Revolver',
+}
+function sidearmOrKnife(items, team) {
+  const pistol = items.find((id) => pistols[id])
+  if (pistol != null) return pistols[pistol]
+  const knife = items.find((id) => id === 42 || id === 59 || (id >= 500 && id <= 526))
+  if (knife == null) return null
+  return knife === 59 || (knife !== 42 && team === 2) ? 'knife_t' : 'knife'
+}
+
+// Keep duplicate entries for a pair of flashes.
 const utilityKinds = {
   43: 'flash',
   44: 'he',
@@ -331,7 +378,9 @@ export function decodeDemo(parser, data) {
     const track = tracks[index]
     if (!track.has(id)) track.set(id, { id, team, samples: [] })
     const hp = rows.is_alive[i] ? rows.health[i] : 0
-    const bag = hp ? inventory(rows.inventory_as_ids?.[i], rows.has_defuser?.[i]) : []
+    const items = rows.inventory_as_ids?.[i]
+    const primary = hp && Array.isArray(items) ? items.find((id) => primaryWeapons[id]) : null
+    const bag = hp ? inventory(items, rows.has_defuser?.[i]) : []
     track
       .get(id)
       .samples.push([
@@ -346,6 +395,8 @@ export function decodeDemo(parser, data) {
         rows.has_helmet?.[i] ?? null,
         rows.kills_total?.[i] ?? null,
         rows.deaths_total?.[i] ?? null,
+        primaryWeapons[primary] ?? null,
+        hp && primary == null && Array.isArray(items) ? sidearmOrKnife(items, rows.team_num[i]) : null,
       ])
   }
   const replay = rounds.flatMap((r, i) => {
